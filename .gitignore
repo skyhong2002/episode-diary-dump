@@ -1,0 +1,26 @@
+# Local OS/editor files
+.DS_Store
+Thumbs.db
+
+# Python caches and virtual environments
+__pycache__/
+*.py[cod]
+.python-version
+.venv/
+venv/
+env/
+
+# Local credentials and private input
+account.json
+accounts.txt
+
+# Generated readers, archives, and downloaded private diary content
+offline_reader/
+offline_reader_by_account/
+packaged_readers*/
+*.zip
+
+# Local logs / scratch output
+*.log
+tmp/
+temp/

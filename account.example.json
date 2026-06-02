@@ -1,0 +1,9 @@
+{
+  "event_url": "https://episode.cc/event/example-event",
+  "account": "user@example.invalid",
+  "password": "your-password-or-fbid-token",
+  "story_urls": [
+    "https://episode.cc/read/journal-owner/story-key",
+    "https://episode.cc/read/exchange-partner/story-key"
+  ]
+}
