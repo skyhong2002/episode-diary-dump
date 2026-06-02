@@ -122,3 +122,7 @@ python -m py_compile download_episode_diaries.py split_offline_readers.py
 - 這個專案是個人 archive 工具，不是 Episode 官方工具
 - Episode 頁面與下載內容可能包含私人資料或受著作權保護的內容
 - 腳本只使用 `account.json` 登入，不會把帳密寫進產生的 reader data
+
+## License
+
+MIT
