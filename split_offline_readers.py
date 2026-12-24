@@ -110,6 +110,8 @@ def inline_image_assets(out_dir: Path) -> None:
     replacements = {}
     for ref in refs:
         clean_ref = ref.split("?", 1)[0]
+        if ".." in Path(clean_ref).parts:
+            continue
         path = out_dir / clean_ref
         suffix = path.suffix.lower()
         if suffix not in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif"} or not path.exists():
@@ -197,7 +199,7 @@ def build_package(account, all_manifest: dict, story_by_url: dict, inline_images
     for rel in sorted(set(iter_asset_paths([selected_stories, manifest["eventIntros"]])) | set(COMMON_ASSETS)):
         src = SOURCE / rel
         dst = out_dir / rel
-        if src.exists():
+        if src.is_file():
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
             copied_assets.add(rel.as_posix())

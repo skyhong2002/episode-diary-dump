@@ -90,6 +90,7 @@ class ReaderTest(unittest.TestCase):
             page = index.read_text(encoding="utf-8")
             # Stop at the first closing tag, as a browser does.
             block = re.search(r"<script>\nwindow\.EPISODE_DIARY_DATA = (.*?)</script>", page, re.S)
+            self.assertNotIn("<!--", block.group(1))
             stories = json.loads(block.group(1).rstrip().rstrip(";"))["stories"]
             self.assertIn("<script>window.leaked = 1</script><!-- note -->", stories[0]["pages"][1]["htmlBody"])
             self.assertNotIn(CONFIG["password"], page)
