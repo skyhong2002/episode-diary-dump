@@ -12,7 +12,9 @@
 
 - 下載單一 Episode 帳號可讀取的 `/read/<author>/<story>` 日記。
 - 保存頁面文字、HTML 內容、圖片素材、留言、回覆與頁面 metadata。
-- 產生深色、響應式、可搜尋瀏覽的離線 `index.html`。
+- 產生深色、響應式、可搜尋瀏覽的離線 `index.html`，手機與桌機都能讀。
+- 一次搜尋所有日記的標題、正文與留言，並標出符合的文字。
+- 提問以編號對應原文位置，可以來回跳轉。
 - 可把合併後的 archive 拆成「每個帳號/交換對象一份」的獨立閱讀器。
 - 預設不追蹤帳密與下載後的私人日記內容，適合整理後發布到 GitHub。
 
@@ -71,7 +73,8 @@ offline_reader/
   assets/
 ```
 
-打開 `offline_reader/index.html` 就可以離線閱讀。
+打開 `offline_reader/index.html` 就可以離線閱讀。`index.html` 需要和 `data/`、`assets/` 放在一起；
+搬到別的裝置時請移動整個資料夾。閱讀時可以用鍵盤 ← → 翻頁。
 
 也可以指定設定檔與輸出位置：
 
@@ -110,10 +113,11 @@ python split_offline_readers.py --config account.json --inline-images
 
 ## CI
 
-GitHub Actions 會在 push 與 pull request 時安裝依賴並編譯兩支 Python 腳本：
+GitHub Actions 會在 push 與 pull request 時安裝依賴、編譯兩支 Python 腳本並執行測試：
 
 ```bash
 python -m py_compile download_episode_diaries.py split_offline_readers.py
+python -m unittest discover -s tests
 ```
 
 ## Notes

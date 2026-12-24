@@ -9,7 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 from urllib.parse import urlparse
 
-from download_episode_diaries import clean_comment_date, load_account_config, parse_story_url, sanitize_offline_markup, write_reader
+from download_episode_diaries import clean_comment_date, load_account_config, parse_story_url, run_cli, sanitize_offline_markup, write_reader
 
 
 ROOT = Path.cwd()
@@ -98,7 +98,8 @@ def inline_app_data(out_dir: Path) -> None:
     html = index_path.read_text(encoding="utf-8")
     data = data_path.read_text(encoding="utf-8")
     if marker in html:
-        html = html.replace(marker, "<script>\n" + data + "</script>")
+        # Diary markup may contain "</script>", which would end the inline block early.
+        html = html.replace(marker, "<script>\n" + data.replace("</", "<\\/").replace("<!--", "<\\u0021--") + "</script>")
         index_path.write_text(html, encoding="utf-8")
 
 
@@ -138,6 +139,11 @@ def normalize_source_data() -> None:
 
 
 def build_package(account, all_manifest: dict, story_by_url: dict, inline_images: bool = False) -> dict:
+    wanted_urls = [canonical_url(url) for url in account.story_urls]
+    missing_urls = [url for url in wanted_urls if url not in story_by_url]
+    if missing_urls:
+        raise ValueError("合併閱讀器裡沒有這些日記，請先重新執行 download_episode_diaries.py：" + "、".join(missing_urls))
+
     slug = package_slug(account.account)
     out_dir = DEST / slug
     if out_dir.exists():
@@ -147,7 +153,6 @@ def build_package(account, all_manifest: dict, story_by_url: dict, inline_images
 
     selected_infos = []
     selected_stories = []
-    wanted_urls = [canonical_url(url) for url in account.story_urls]
     for url in wanted_urls:
         story = strip_unneeded_payload(deepcopy(story_by_url[url]))
         story_path = f"data/stories/{story['slug']}.json"
@@ -184,7 +189,7 @@ def build_package(account, all_manifest: dict, story_by_url: dict, inline_images
 
     copied_assets = set()
     missing_assets = []
-    for rel in sorted(set(iter_asset_paths(selected_stories)) | set(COMMON_ASSETS)):
+    for rel in sorted(set(iter_asset_paths([selected_stories, manifest["eventIntros"]])) | set(COMMON_ASSETS)):
         src = SOURCE / rel
         dst = out_dir / rel
         if src.exists():
@@ -224,7 +229,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if not (SOURCE / "data" / "manifest.json").exists():
-        raise SystemExit("offline_reader/data/manifest.json not found. Run download_episode_diaries.py first.")
+        raise SystemExit("錯誤：找不到 offline_reader/data/manifest.json，請先執行 download_episode_diaries.py。")
 
     normalize_source_data()
     account = load_account_config(ROOT / args.config)
@@ -241,4 +246,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    run_cli(main)
