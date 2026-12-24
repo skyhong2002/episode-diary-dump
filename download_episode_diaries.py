@@ -925,6 +925,7 @@ READER_HTML = r"""<!doctype html>
       });
       // 螢幕鍵盤可能讓畫面變矮而切換成精簡版面；先標成展開，搜尋欄才不會在打字時消失。
       $("searchInput").addEventListener("focus", () => setMenu(true, true));
+      $("searchInput").addEventListener("blur", () => { if (!$("menuToggle").offsetParent) setMenu(false); });
       ["prevPage", "quickPrev"].forEach(id => $(id).addEventListener("click", () => movePage(-1)));
       ["nextPage", "quickNext"].forEach(id => $(id).addEventListener("click", () => movePage(1)));
       $("footPrev").addEventListener("click", () => movePage(-1, true));
