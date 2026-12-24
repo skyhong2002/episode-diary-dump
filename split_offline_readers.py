@@ -9,7 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 from urllib.parse import urlparse
 
-from download_episode_diaries import clean_comment_date, load_account_config, parse_story_url, sanitize_offline_markup, write_reader
+from download_episode_diaries import ReaderError, clean_comment_date, load_account_config, parse_story_url, run_cli, sanitize_offline_markup, write_reader
 
 
 ROOT = Path.cwd()
@@ -77,8 +77,16 @@ def iter_asset_paths(stories):
     for match in re.finditer(r"assets/([^\"'<>)\s\\]+)", text):
         rel = "assets/" + match.group(1).split("?", 1)[0]
         path = Path(rel)
-        if path.suffix.lower() not in {".html", ".htm"}:
+        if ".." not in path.parts and path.suffix.lower() not in {".html", ".htm"}:
             yield path
+
+
+def is_file(path: Path) -> bool:
+    """Diary text can look like an absurdly long asset path; treat that as missing."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
 
 
 def write_app_data(out_dir: Path, manifest: dict, stories: list) -> None:
@@ -98,7 +106,8 @@ def inline_app_data(out_dir: Path) -> None:
     html = index_path.read_text(encoding="utf-8")
     data = data_path.read_text(encoding="utf-8")
     if marker in html:
-        html = html.replace(marker, "<script>\n" + data + "</script>")
+        # Diary markup may contain "</script>", which would end the inline block early.
+        html = html.replace(marker, "<script>\n" + data.replace("</", "<\\/").replace("<!--", "<\\u0021--") + "</script>")
         index_path.write_text(html, encoding="utf-8")
 
 
@@ -109,9 +118,11 @@ def inline_image_assets(out_dir: Path) -> None:
     replacements = {}
     for ref in refs:
         clean_ref = ref.split("?", 1)[0]
+        if ".." in Path(clean_ref).parts:
+            continue
         path = out_dir / clean_ref
         suffix = path.suffix.lower()
-        if suffix not in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif"} or not path.exists():
+        if suffix not in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif"} or not is_file(path):
             continue
         mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         data = base64.b64encode(path.read_bytes()).decode("ascii")
@@ -138,8 +149,18 @@ def normalize_source_data() -> None:
 
 
 def build_package(account, all_manifest: dict, story_by_url: dict, inline_images: bool = False) -> dict:
+    wanted_urls = [canonical_url(url) for url in account.story_urls]
+    missing_urls = [url for url in wanted_urls if url not in story_by_url]
+    if missing_urls:
+        raise ReaderError(
+            "合併閱讀器裡沒有這些日記，請先確認 story_urls。若要重新下載，清單請保留所有想留下的日記，"
+            "因為下載會覆寫合併閱讀器：" + "、".join(missing_urls)
+        )
+
     slug = package_slug(account.account)
-    out_dir = DEST / slug
+    final_dir = DEST / slug
+    # Build beside the existing reader and swap at the end, so a failure keeps the old one.
+    out_dir = DEST / f"{slug}.partial"
     if out_dir.exists():
         shutil.rmtree(out_dir)
     (out_dir / "data" / "stories").mkdir(parents=True)
@@ -147,7 +168,6 @@ def build_package(account, all_manifest: dict, story_by_url: dict, inline_images
 
     selected_infos = []
     selected_stories = []
-    wanted_urls = [canonical_url(url) for url in account.story_urls]
     for url in wanted_urls:
         story = strip_unneeded_payload(deepcopy(story_by_url[url]))
         story_path = f"data/stories/{story['slug']}.json"
@@ -160,8 +180,8 @@ def build_package(account, all_manifest: dict, story_by_url: dict, inline_images
             "avatar": story.get("avatar", ""),
             "url": story["url"],
             "sid": story["sid"],
-            "tailPid": story["tailPid"],
-            "pageCount": story["pageCount"],
+            "tailPid": story.get("tailPid", 0),
+            "pageCount": story.get("pageCount", len(story["pages"])),
             "path": story_path,
         })
 
@@ -184,10 +204,10 @@ def build_package(account, all_manifest: dict, story_by_url: dict, inline_images
 
     copied_assets = set()
     missing_assets = []
-    for rel in sorted(set(iter_asset_paths(selected_stories)) | set(COMMON_ASSETS)):
+    for rel in sorted(set(iter_asset_paths([selected_stories, manifest["eventIntros"]])) | set(COMMON_ASSETS)):
         src = SOURCE / rel
         dst = out_dir / rel
-        if src.exists():
+        if is_file(src):
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
             copied_assets.add(rel.as_posix())
@@ -195,10 +215,13 @@ def build_package(account, all_manifest: dict, story_by_url: dict, inline_images
             missing_assets.append(rel.as_posix())
     if inline_images:
         inline_image_assets(out_dir)
+    if final_dir.exists():
+        shutil.rmtree(final_dir)
+    out_dir.rename(final_dir)
 
     return {
         "account": account.account,
-        "folder": str(out_dir),
+        "folder": str(final_dir),
         "stories": [story["title"] for story in selected_stories],
         "pages": sum(len(story["pages"]) for story in selected_stories),
         "comments": sum(len(page.get("comments", [])) for story in selected_stories for page in story["pages"]),
@@ -224,7 +247,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if not (SOURCE / "data" / "manifest.json").exists():
-        raise SystemExit("offline_reader/data/manifest.json not found. Run download_episode_diaries.py first.")
+        raise SystemExit("錯誤：找不到 offline_reader/data/manifest.json，請先執行 download_episode_diaries.py。")
 
     normalize_source_data()
     account = load_account_config(ROOT / args.config)
@@ -241,4 +264,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    run_cli(main)
