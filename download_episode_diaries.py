@@ -918,7 +918,13 @@ READER_HTML = r"""<!doctype html>
       });
       $("pageSelect").addEventListener("change", e => { openPage(state.storyIndex, Number(e.target.value), {remember:true}); setMenu(false); });
       $("clearSearch").addEventListener("click", () => { clearSearch(); renderList(); $("searchInput").focus(); });
-      $("orderToggle").addEventListener("click", () => { state.oldestFirst = !state.oldestFirst; render(); });
+      $("orderToggle").addEventListener("click", () => { 
+        state.oldestFirst = !state.oldestFirst;
+        renderList();
+        renderPageOptions();
+      });
+      // 螢幕鍵盤可能讓畫面變矮而切換成精簡版面；先標成展開，搜尋欄才不會在打字時消失。
+      $("searchInput").addEventListener("focus", () => setMenu(true, true));
       ["prevPage", "quickPrev"].forEach(id => $(id).addEventListener("click", () => movePage(-1)));
       ["nextPage", "quickNext"].forEach(id => $(id).addEventListener("click", () => movePage(1)));
       $("footPrev").addEventListener("click", () => movePage(-1, true));
@@ -968,11 +974,13 @@ READER_HTML = r"""<!doctype html>
       if (e.key === "ArrowLeft") movePage(-1);
       if (e.key === "ArrowRight") movePage(1);
     }
-    function setMenu(open) {
+    function setMenu(open, keepScroll) {
+      const toggle = $("menuToggle");
+      if (!open && toggle.offsetParent && $("menuPanel").contains(document.activeElement)) toggle.focus({preventScroll:true});
       $("sidebar").classList.toggle("open", open);
       $("menuToggle").setAttribute("aria-expanded", String(open));
       $("menuToggle").textContent = open ? "關閉" : "目錄與搜尋";
-      if (open && !state.query) revealActive();
+      if (open && !keepScroll && !state.query) revealActive();
     }
     function clearSearch() {
       $("searchInput").value = "";
@@ -1017,8 +1025,9 @@ READER_HTML = r"""<!doctype html>
     function pageLabel(p) {
       return p.pid === 0 ? "封面" : `第 ${p.pid} 頁`;
     }
-    function pageOptions(pages) {
-      return inOrder(pages).map(p => `<option value="${p.pid}">${pageLabel(p)} / ${escapeHtml(p.title || "(無標題)")}${p.date ? " / " + escapeHtml(p.date) : ""}</option>`).join("");
+    function renderPageOptions() {
+      $("pageSelect").innerHTML = '<option value="" disabled hidden>選擇頁面</option>' + inOrder(readablePages()).map(p => `<option value="${p.pid}">${pageLabel(p)} / ${escapeHtml(p.title || "(無標題)")}${p.date ? " / " + escapeHtml(p.date) : ""}</option>`).join("");
+      $("pageSelect").value = state.home ? "" : String(state.pid);
     }
     function storyId(s) { return s.slug || s.storyKey || s.title; }
     function lastRead() {
@@ -1170,7 +1179,7 @@ READER_HTML = r"""<!doctype html>
       const q = state.query;
       const available = readablePages();
       const results = q ? searchResults() : inOrder(available).map(p => ({story:story(), storyIndex:state.storyIndex, page:p}));
-      const hadFocus = $("pageList").contains(document.activeElement);
+      const focused = $("pageList").contains(document.activeElement) ? document.activeElement.dataset : null;
       $("orderToggle").hidden = Boolean(q);
       $("orderToggle").textContent = state.oldestFirst ? "由舊到新" : "由新到舊";
       $("orderToggle").setAttribute("aria-label", `目前${$("orderToggle").textContent}，切換排序`);
@@ -1186,9 +1195,9 @@ READER_HTML = r"""<!doctype html>
         openPage(Number(btn.dataset.storyIndex), Number(btn.dataset.pid), {focus:true, toMatch:Boolean(state.query), remember:!state.query});
       }));
       const items = [...$("pageList").children];
-      const entry = $("pageList").querySelector(".active") || items[0];
+      const entry = $("pageList").querySelector(".active") || (focused && items.find(item => item.dataset.storyIndex === focused.storyIndex && item.dataset.pid === focused.pid)) || items[0];
       items.forEach(item => { item.tabIndex = item === entry ? 0 : -1; });
-      if (hadFocus && entry) entry.focus({preventScroll:true});
+      if (focused && entry) entry.focus({preventScroll:true});
       revealActive();
     }
     function revealActive() {
@@ -1210,8 +1219,7 @@ READER_HTML = r"""<!doctype html>
       if (hasBody(p)) $("pageBody").replaceChildren(...safeNodes(p.htmlBody));
       else $("pageBody").innerHTML = "<p class='empty'>這一頁沒有正文。</p>";
       renderPartner(s, p);
-      $("pageSelect").innerHTML = pageOptions(pages);
-      $("pageSelect").value = String(p.pid);
+      renderPageOptions();
       setNeighbour(pages[index - 1], ["prevPage", "quickPrev"], "footPrev", "上一頁");
       setNeighbour(pages[index + 1], ["nextPage", "quickNext"], "footNext", "下一頁");
       const comments = p.comments || [];
@@ -1345,7 +1353,7 @@ READER_HTML = r"""<!doctype html>
       }
       document.title = "交換日記離線閱讀器";
       renderHomeCovers();
-      $("pageSelect").innerHTML = '<option value="" disabled selected>選擇頁面</option>' + pageOptions(readablePages());
+      renderPageOptions();
       $("prevPage").disabled = $("nextPage").disabled = true;
     }
     function escapeHtml(value) {

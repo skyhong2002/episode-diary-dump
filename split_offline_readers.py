@@ -81,6 +81,14 @@ def iter_asset_paths(stories):
             yield path
 
 
+def is_file(path: Path) -> bool:
+    """Diary text can look like an absurdly long asset path; treat that as missing."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
 def write_app_data(out_dir: Path, manifest: dict, stories: list) -> None:
     payload = {"manifest": manifest, "stories": stories}
     (out_dir / "data" / "app-data.js").write_text(
@@ -114,7 +122,7 @@ def inline_image_assets(out_dir: Path) -> None:
             continue
         path = out_dir / clean_ref
         suffix = path.suffix.lower()
-        if suffix not in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif"} or not path.exists():
+        if suffix not in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif"} or not is_file(path):
             continue
         mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         data = base64.b64encode(path.read_bytes()).decode("ascii")
@@ -199,7 +207,7 @@ def build_package(account, all_manifest: dict, story_by_url: dict, inline_images
     for rel in sorted(set(iter_asset_paths([selected_stories, manifest["eventIntros"]])) | set(COMMON_ASSETS)):
         src = SOURCE / rel
         dst = out_dir / rel
-        if src.is_file():
+        if is_file(src):
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
             copied_assets.add(rel.as_posix())

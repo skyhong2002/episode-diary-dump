@@ -22,7 +22,7 @@ CONFIG = {
     "password": "not-a-real-password",
     "story_urls": [STORY_URL],
 }
-BODY = '<p>虛構的一頁</p><script>window.leaked = 1</script><!-- note --><img src="/img/a.png">'
+BODY = '<p>虛構的一頁 assets/. assets/' + '長' * 120 + '</p><script>window.leaked = 1</script><!-- note --><img src="/img/a.png">'
 
 
 class FakeResponse:
