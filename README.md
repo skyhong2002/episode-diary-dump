@@ -75,6 +75,7 @@ offline_reader/
 
 打開 `offline_reader/index.html` 就可以離線閱讀。`index.html` 需要和 `data/`、`assets/` 放在一起；
 搬到別的裝置時請移動整個資料夾。閱讀時可以用鍵盤 ← → 翻頁。
+封面會提供「繼續讀」，讀到哪一頁只記在你自己的瀏覽器裡。
 
 也可以指定設定檔與輸出位置：
 

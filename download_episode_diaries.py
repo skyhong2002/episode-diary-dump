@@ -28,6 +28,10 @@ class Account:
     story_urls: List[str]
 
 
+class ReaderError(Exception):
+    """A problem the user can act on; shown as one line instead of a traceback."""
+
+
 class HtmlNode:
     def __init__(self, tag: str, attrs: Optional[Dict[str, str]] = None, parent=None, data: str = ""):
         self.tag = tag
@@ -125,21 +129,21 @@ def load_account_config(path: Path) -> Account:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
-        raise FileNotFoundError(f"找不到設定檔 {path.name}。請先執行 cp account.example.json account.json 並填入自己的資料。") from exc
+        raise ReaderError(f"找不到設定檔 {path.name}。請先執行 cp account.example.json account.json 並填入自己的資料。") from exc
     except json.JSONDecodeError as exc:
-        raise ValueError(f"{path.name} 不是有效的 JSON（第 {exc.lineno} 行附近）。") from exc
+        raise ReaderError(f"{path.name} 不是有效的 JSON（第 {exc.lineno} 行附近）。") from exc
 
     required = ["event_url", "account", "password", "story_urls"]
     missing = [key for key in required if not payload.get(key)]
     if missing:
-        raise ValueError(f"{path.name} 缺少必要欄位：{', '.join(missing)}")
+        raise ReaderError(f"{path.name} 缺少必要欄位：{', '.join(missing)}")
     if not isinstance(payload["story_urls"], list) or not payload["story_urls"]:
-        raise ValueError("story_urls 必須是至少有一個網址的清單。")
+        raise ReaderError("story_urls 必須是至少有一個網址的清單。")
 
     story_urls = []
     for url in payload["story_urls"]:
         if not isinstance(url, str) or "/read/" not in url:
-            raise ValueError(f"story_urls 裡的網址不是日記頁面（需含 /read/）：{url!r}")
+            raise ReaderError(f"story_urls 裡的網址不是日記頁面（需含 /read/）：{url!r}")
         story_urls.append(url)
 
     return Account(
@@ -182,7 +186,7 @@ def login(session: requests.Session, account: Account) -> None:
     payload = response.json()
     if payload.get("CODE") == 0:
         return
-    raise RuntimeError(f"登入失敗，請確認帳號與密碼。（Episode 代碼 {payload.get('CODE')}）")
+    raise ReaderError(f"登入失敗，請確認帳號與密碼。（Episode 代碼 {payload.get('CODE')}）")
 
 
 def post_json(session: requests.Session, url: str, data: Dict[str, object]) -> Dict:
@@ -207,7 +211,7 @@ def parse_story_url(url: str) -> Tuple[str, str, str]:
     parsed = urlparse(url)
     parts = [part for part in parsed.path.split("/") if part]
     if len(parts) < 3 or parts[0].lower() != "read":
-        raise ValueError(f"Unsupported story URL: {url}")
+        raise ReaderError(f"日記網址格式不對，應為 https://episode.cc/read/作者/日記：{url}")
     return parts[1], parts[2], f"{BASE_URL}/read/{parts[1]}/{parts[2]}"
 
 
@@ -390,7 +394,7 @@ def fetch_story(session: requests.Session, story_url: str, out_dir: Path, asset_
     shell = get_text(session, story_url)
     story = parse_story_shell(shell, story_url)
     if not story["sid"]:
-        raise RuntimeError(f"Could not parse SID from {story_url}")
+        raise ReaderError(f"讀不到這本日記，請確認網址正確，而且這個帳號有權限閱讀：{story_url}")
     pages = []
     comment_seen = set()
 
@@ -532,6 +536,8 @@ READER_HTML = r"""<!doctype html>
     .brand:hover { background:var(--hover); }
     .quick { display:none; }
     .menu { flex:1; min-height:0; display:flex; flex-direction:column; }
+    .menu > * { flex-shrink:0; }
+    .sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
     .ep { font-size:25px; font-weight:bold; opacity:.72; line-height:1; }
     h1 { font-size:14px; font-weight:normal; margin:0; }
     h2 { font-size:24px; line-height:1.3; margin:0 0 4px; font-weight:bold; }
@@ -586,7 +592,11 @@ READER_HTML = r"""<!doctype html>
     }
     .cover-actions button:first-child { background:rgba(245,245,245,.14); border-color:rgba(245,245,245,.42); }
     .cover-actions button:hover, .menu-toggle:hover, .nav-btn:hover:not(:disabled), .foot-btn:hover { background:rgba(245,245,245,.22); }
-    .cover-x { color:var(--muted); font-size:18px; margin:8px 0 4px; }
+    .cover-x { color:var(--muted); font-size:20px; margin:8px 0 4px; }
+    .cover-books.pair { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); gap:18px; }
+    .cover-books.pair .cover-x { align-self:start; margin:4px 0 0; }
+    .partner { margin-top:6px; padding:4px 0; min-height:32px; border:0; background:none; color:var(--ink); font-size:15px; text-align:left; text-decoration:underline; text-decoration-color:var(--faint); text-underline-offset:4px; cursor:pointer; }
+    .partner:hover { text-decoration-color:currentColor; }
     .cover-meta {
       margin-top:18px;
       padding-top:13px;
@@ -637,7 +647,8 @@ READER_HTML = r"""<!doctype html>
       font:18px/1 Arial, sans-serif;
     }
     .nav-btn:disabled { opacity:.35; cursor:default; }
-    .page-list { position:relative; flex:1; min-height:180px; overflow:auto; margin:10px 0 0; padding:3px 3px 18px; }
+    .page-list:empty { display:none; }
+    .page-list { position:relative; flex:1 1 0; min-height:180px; overflow:auto; margin:10px 0 0; padding:3px 3px 18px; }
     .page-btn + .page-btn { margin-top:2px; }
     .page-btn {
       width:100%;
@@ -661,6 +672,7 @@ READER_HTML = r"""<!doctype html>
     .page-btn > span { overflow-wrap:anywhere; }
     .hit-story, .hit-text { display:block; color:var(--muted); font-size:13px; }
     .page-head {
+      max-width:46em;
       min-height:88px;
       display:flex;
       flex-direction:column;
@@ -672,7 +684,6 @@ READER_HTML = r"""<!doctype html>
       writing-mode:horizontal-tb;
       position:relative;
       max-width:46em;
-      min-height:9em;
       color:var(--ink);
       background:rgba(0,0,0,.38);
       border:1px solid rgba(245,245,245,.18);
@@ -681,7 +692,6 @@ READER_HTML = r"""<!doctype html>
       padding:28px 30px;
       overflow-wrap:anywhere;
     }
-    .body.empty-body { min-height:5em; }
     .body.has-pins { padding-right:48px; }
     .body > :first-child { margin-top:0; }
     .body > p:last-of-type { margin-bottom:0; }
@@ -724,7 +734,8 @@ READER_HTML = r"""<!doctype html>
     .comment-pin::after { content:""; position:absolute; inset:-3px -11px; }
     .comment-num { position:relative; float:right; margin-left:10px; }
     .comment-num::after { content:""; position:absolute; inset:-9px; }
-    .comment-pin:hover, .comment-pin.active, .comment-num:hover, .comment.active .comment-num { background:#f0f0f0; color:#111; }
+    .comment-pin:hover, .comment-num:hover { background:#4a4a4a; }
+    .comment-pin.active, .comment.active .comment-num { background:#f0f0f0; color:#111; }
     .comments { max-width:46em; margin-top:10px; display:grid; gap:8px; }
     .comment {
       background:var(--panel);
@@ -778,16 +789,16 @@ READER_HTML = r"""<!doctype html>
         max-height:calc(100dvh - 58px);
         overflow:auto;
         overscroll-behavior:contain;
-        padding:4px 14px 20px;
+        padding:0 14px 12px;
         background:#0c0c0c;
         border-bottom:1px solid var(--line);
         box-shadow:0 16px 30px rgba(0,0,0,.6);
       }
-      .open .menu { display:block; }
+      .open .menu { display:flex; }
       select, input { min-height:44px; }
       .pager { display:block; }
       .pager .nav-btn { display:none; }
-      .page-list { overflow:visible; padding-bottom:0; }
+      .page-list { flex:0 1 auto; padding-bottom:0; }
       .page-btn { min-height:44px; padding:10px 7px; }
       main { padding:14px 16px 36px; }
       h2 { font-size:22px; }
@@ -799,7 +810,9 @@ READER_HTML = r"""<!doctype html>
       .event-name { font-size:20px; }
       .event-note { line-height:1.65; }
       .cover-title { font-size:25px; }
-      .cover-actions button { min-height:44px; }
+      .cover-actions button, .partner { min-height:44px; }
+      .cover-books.pair { display:block; }
+      .cover-books.pair .cover-x { margin:8px 0 4px; }
       .topline { display:none; }
       .page-head { min-height:0; margin:10px 0 12px; }
       .body { max-width:none; padding:18px; }
@@ -837,12 +850,14 @@ READER_HTML = r"""<!doctype html>
       </div>
     </aside>
     <main id="main" tabindex="-1">
+      <div id="announce" class="sr-only" aria-live="polite"></div>
       <div class="topline">Ep 交換日記 | 離線閱讀</div>
       <section id="eventIntros" class="event-intros" aria-label="活動介紹"></section>
       <section id="homeStats" class="home-covers" aria-label="日記封面"></section>
       <div id="pageHead" class="page-head">
         <h2 id="pageTitle" tabindex="-1"></h2>
         <div id="pageMeta" class="meta"></div>
+        <button id="partnerLink" class="partner" type="button"></button>
       </div>
       <article id="pageBody" class="body"></article>
       <section id="commentsSection" aria-labelledby="commentsTitle">
@@ -858,7 +873,9 @@ READER_HTML = r"""<!doctype html>
   <noscript><p class="notice">這份閱讀器需要開啟 JavaScript 才能顯示日記。</p></noscript>
   <script src="data/app-data.js"></script>
   <script>
-    const state = { manifest:null, stories:[], storyIndex:0, pid:0, query:"", home:false };
+    const state = { manifest:null, stories:[], storyIndex:0, pid:0, query:"", terms:[], home:false };
+    const LAST_READ_KEY = "episode-diary-last-read";
+    let currentUrl = location.pathname + location.search;
     const readableCache = new Map();
     const textCache = new Map();
     const $ = (id) => document.getElementById(id);
@@ -876,18 +893,22 @@ READER_HTML = r"""<!doctype html>
         return;
       }
       renderEventIntros();
-      renderHomeCovers();
       $("storySelect").innerHTML = state.stories.map((s,i) => `<option value="${i}">${escapeHtml(s.title)} | ${escapeHtml(s.author)}</option>`).join("");
-      $("storySelect").addEventListener("change", e => { state.storyIndex = Number(e.target.value); openPage(state.storyIndex, defaultPagePid()); });
+      $("storySelect").addEventListener("change", e => {
+        $("searchInput").value = "";
+        setQuery("");
+        state.storyIndex = Number(e.target.value);
+        openPage(state.storyIndex, defaultPagePid());
+      });
       $("pageSelect").addEventListener("change", e => { openPage(state.storyIndex, Number(e.target.value)); setMenu(false); });
       ["prevPage", "quickPrev"].forEach(id => $(id).addEventListener("click", () => movePage(-1)));
       ["nextPage", "quickNext"].forEach(id => $(id).addEventListener("click", () => movePage(1)));
       $("footPrev").addEventListener("click", () => movePage(-1, true));
       $("footNext").addEventListener("click", () => movePage(1, true));
       $("homeLink").addEventListener("click", () => {
-        state.home = true;
         setMenu(false);
         pushUrl(location.pathname);
+        state.home = true;
         render();
         window.scrollTo(0, 0);
       });
@@ -896,14 +917,23 @@ READER_HTML = r"""<!doctype html>
         // 注音、拼音選字途中不搜尋，避免結果閃爍。
         if (e.isComposing) return;
         clearTimeout(searchTimer);
-        searchTimer = setTimeout(() => { state.query = $("searchInput").value.trim().toLowerCase(); renderList(); $("pageList").scrollTop = 0; }, 120);
+        searchTimer = setTimeout(() => { setQuery($("searchInput").value); renderList(); $("pageList").scrollTop = 0; }, 120);
       };
       $("searchInput").addEventListener("input", search);
       $("searchInput").addEventListener("compositionend", () => search({}));
       $("menuToggle").addEventListener("click", () => setMenu(!$("sidebar").classList.contains("open")));
       document.addEventListener("click", e => { if (!$("sidebar").contains(e.target)) setMenu(false); });
       document.addEventListener("keydown", onKey);
-      window.addEventListener("popstate", () => { setMenu(false); applyUrlState(); render(); });
+      $("partnerLink").addEventListener("click", () => openPage(Number($("partnerLink").dataset.storyIndex), Number($("partnerLink").dataset.pid), true));
+      $("pageList").addEventListener("keydown", moveInList);
+      window.addEventListener("popstate", () => {
+        // 日記裡的 # 連結也會觸發 popstate；網址沒有換頁時維持原處。
+        if (location.pathname + location.search === currentUrl) return;
+        currentUrl = location.pathname + location.search;
+        setMenu(false);
+        applyUrlState();
+        render();
+      });
       new ResizeObserver(layoutPins).observe($("pageBody"));
       applyUrlState();
       render();
@@ -923,6 +953,22 @@ READER_HTML = r"""<!doctype html>
       $("sidebar").classList.toggle("open", open);
       $("menuToggle").setAttribute("aria-expanded", String(open));
       $("menuToggle").textContent = open ? "關閉" : "目錄與搜尋";
+      if (open && !state.query) revealActive();
+    }
+    function setQuery(value) {
+      state.query = value.trim().toLowerCase();
+      // 空白分隔的詞要同時出現；2024/4/9 視同 2024-04-09。
+      state.terms = state.query.split(/\s+/).filter(Boolean).map(term => /^\d{4}([/.]\d{1,2}){1,2}$/.test(term) ? term.split(/[/.]/).map(part => part.padStart(2, "0")).join("-") : term);
+      if (!state.home) refreshHighlights();
+    }
+    function moveInList(e) {
+      const step = {ArrowDown:1, ArrowUp:-1}[e.key];
+      const items = [...$("pageList").children];
+      const next = step && items[items.indexOf(document.activeElement) + step];
+      if (!next) return;
+      e.preventDefault();
+      items.forEach(item => { item.tabIndex = item === next ? 0 : -1; });
+      next.focus();
     }
     function story() { return state.stories[state.storyIndex]; }
     function page() { return readablePages().find(p => p.pid === state.pid) || readablePages()[0]; }
@@ -936,17 +982,33 @@ READER_HTML = r"""<!doctype html>
     function hasText(html) {
       return Boolean((html || "").replace(/<[^>]*>/g, "").replace(/&nbsp;|&#160;|\s/gi, ""));
     }
+    function hasBody(p) {
+      return hasText(p.htmlBody) || /<(img|picture|iframe|video|audio|embed)\b/i.test(p.htmlBody || "");
+    }
     function hasPageContent(p) {
-      const html = p.htmlBody || "";
-      return hasText(html) || /<(img|picture|iframe|video|audio|embed)\b/i.test(html) || Boolean((p.comments || []).length);
+      return hasBody(p) || Boolean((p.comments || []).length);
+    }
+    function pageLabel(p) {
+      return p.pid === 0 ? "封面" : `第 ${p.pid} 頁`;
+    }
+    function pageOptions(pages) {
+      return pages.slice().reverse().map(p => `<option value="${p.pid}">${pageLabel(p)} / ${escapeHtml(p.title || "(無標題)")}${p.date ? " / " + escapeHtml(p.date) : ""}</option>`).join("");
+    }
+    function storyId(s) { return s.slug || s.storyKey || s.title; }
+    function lastRead() {
+      try { return JSON.parse(localStorage.getItem(LAST_READ_KEY)) || {}; } catch (err) { return {}; }
+    }
+    function rememberPage() {
+      try { localStorage.setItem(LAST_READ_KEY, JSON.stringify({...lastRead(), [storyId(story())]:state.pid})); } catch (err) {}
     }
     function renderHomeCovers() {
       const groups = [];
+      const last = lastRead();
       for (let index = 0; index < state.stories.length; index += 2) {
         const pair = state.stories.slice(index, index + 2);
         const allPages = pair.flatMap(s => readablePages(s));
         const comments = pair.flatMap(s => s.pages.flatMap(p => p.comments || []));
-        const replies = comments.reduce((sum, c) => sum + ((c.items && c.items.length) || 0), 0);
+        const replies = comments.reduce((sum, c) => sum + Math.max(0, (c.items || []).length - 1), 0);
         groups.push({pair, firstIndex:index, pages:allPages.length, comments:comments.length, replies, dateRange:dateRange(allPages)});
       }
       $("homeStats").innerHTML = groups.map(group => {
@@ -954,26 +1016,27 @@ READER_HTML = r"""<!doctype html>
         const books = group.pair.map((s, offset) => {
           const index = group.firstIndex + offset;
           const title = escapeHtml(s.title || s.storyKey);
-          const count = readablePages(s).length;
+          const pages = readablePages(s);
+          const count = pages.length;
+          const resume = pages.slice(0, -1).find(p => p.pid === last[storyId(s)]);
           return `${offset ? '<div class="cover-x" aria-hidden="true">x</div>' : ""}<div class="cover-book">
             <h2 class="cover-title">${title}</h2>
             <div class="cover-author">${escapeHtml(s.author || "")} · ${formatNumber(count)} 頁</div>
             <div class="cover-actions">
-              <button type="button" data-story-index="${index}" data-start="last" aria-label="${title}：${count > 1 ? "讀最新一頁" : "開始讀"}">${count > 1 ? "讀最新一頁" : "開始讀"}</button>
-              ${count > 1 ? `<button type="button" data-story-index="${index}" data-start="first" aria-label="${title}：從頭開始讀">從頭開始讀</button>` : ""}
+              ${resume ? `<button type="button" data-story-index="${index}" data-pid="${resume.pid}" aria-label="${title}：繼續讀${pageLabel(resume)}">繼續讀${pageLabel(resume)}</button>` : ""}
+              <button type="button" data-story-index="${index}" data-pid="${pages[count - 1].pid}" aria-label="${title}：${count > 1 ? "讀最新一頁" : "開始讀"}">${count > 1 ? "讀最新一頁" : "開始讀"}</button>
+              ${count > 1 ? `<button type="button" data-story-index="${index}" data-pid="${pages[0].pid}" aria-label="${title}：從頭開始讀">從頭開始讀</button>` : ""}
             </div>
           </div>`;
         }).join("");
         return `<article class="cover-card">
-          <div class="cover-kicker">${avatars ? `<span class="cover-avatars">${avatars}</span>` : ""}交換日記</div>
-          ${books}
+          <div class="cover-kicker">${avatars ? `<span class="cover-avatars">${avatars}</span>` : ""}${group.pair.length > 1 ? "交換日記" : "日記"}</div>
+          <div class="cover-books ${group.pair.length > 1 ? "pair" : ""}">${books}</div>
           <div class="cover-meta">${group.dateRange ? `<div class="cover-dates">${escapeHtml(group.dateRange)}</div>` : ""}共 ${formatNumber(group.pages)} 頁 · ${formatNumber(group.comments)} 則提問 · ${formatNumber(group.replies)} 則回覆</div>
         </article>`;
       }).join("");
       $("homeStats").querySelectorAll("button").forEach(btn => btn.addEventListener("click", () => {
-        const index = Number(btn.dataset.storyIndex);
-        const pages = readablePages(state.stories[index]);
-        openPage(index, pages[btn.dataset.start === "first" ? 0 : pages.length - 1].pid, true);
+        openPage(Number(btn.dataset.storyIndex), Number(btn.dataset.pid), true);
       }));
     }
     function renderEventIntros() {
@@ -999,14 +1062,21 @@ READER_HTML = r"""<!doctype html>
       const pages = readablePages();
       return pages[pages.length - 1].pid;
     }
-    function openPage(storyIndex, pid, moveFocus) {
+    function openPage(storyIndex, pid, moveFocus, toMatch) {
       state.home = false;
       state.storyIndex = storyIndex;
       state.pid = pid;
-      render();
+      // 先存網址再重畫，瀏覽器才會記住離開前的捲動位置。
       updateUrl();
+      render();
       window.scrollTo(0, 0);
+      $("announce").textContent = $("pageTitle").textContent;
       if (moveFocus) $("pageTitle").focus({preventScroll:true});
+      const hit = toMatch && document.querySelector("#pageBody mark[data-hit], #comments mark[data-hit]");
+      if (!hit) return;
+      const comment = hit.closest(".comment");
+      if (comment) markPair(comment.dataset.index);
+      if (hit.getBoundingClientRect().bottom > innerHeight * .75) hit.scrollIntoView({block:"center"});
     }
     function movePage(delta, moveFocus) {
       const pages = readablePages();
@@ -1040,7 +1110,9 @@ READER_HTML = r"""<!doctype html>
     function pushUrl(next) {
       // content:// 等開啟方式可能不允許改網址；閱讀功能不應因此中斷。
       try {
-        if (next !== location.pathname + location.search) history.pushState(null, "", next);
+        if (next === currentUrl) return;
+        history.pushState(null, "", next);
+        currentUrl = location.pathname + location.search;
       } catch (err) {}
     }
     function pageText(p) {
@@ -1050,38 +1122,43 @@ READER_HTML = r"""<!doctype html>
       }
       return textCache.get(p);
     }
-    function searchResults(q) {
+    function searchResults() {
       return state.stories.flatMap((s, storyIndex) => readablePages(s).slice().reverse()
-        .filter(p => pageText(p).toLowerCase().includes(q))
+        .filter(p => { const text = pageText(p).toLowerCase(); return state.terms.every(term => text.includes(term)); })
         .map(p => ({story:s, storyIndex, page:p})));
     }
-    function snippet(p, q) {
-      const fields = [p.text, ...(p.comments || []).flatMap(c => c.items && c.items.length ? c.items.map(i => `${i.author || ""}：${i.text || ""}`) : [c.text])];
-      const text = fields.find(value => (value || "").toLowerCase().includes(q));
-      if (!text) return "";
-      const start = Math.max(0, text.toLowerCase().indexOf(q) - 12);
-      const end = start + q.length + 40;
-      return `${start ? "…" : ""}${markText(text.slice(start, end), q)}${end < text.length ? "…" : ""}`;
+    function termPattern() {
+      return new RegExp(`(${state.terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
     }
-    function markText(text, q) {
-      const at = text.toLowerCase().indexOf(q);
-      if (!q || at < 0) return escapeHtml(text);
-      return `${escapeHtml(text.slice(0, at))}<mark>${escapeHtml(text.slice(at, at + q.length))}</mark>${escapeHtml(text.slice(at + q.length))}`;
+    function snippet(p) {
+      const fields = [p.text, ...(p.comments || []).flatMap(c => c.items && c.items.length ? c.items.map(i => `${i.author || ""}：${i.text || ""}`) : [c.text])];
+      const text = fields.find(value => value && value.search(termPattern()) >= 0);
+      if (!text) return "";
+      const start = Math.max(0, text.search(termPattern()) - 12);
+      const end = start + 52;
+      return `${start ? "…" : ""}${markText(text.slice(start, end))}${end < text.length ? "…" : ""}`;
+    }
+    function markText(text) {
+      if (!state.terms.length) return escapeHtml(text);
+      return text.split(termPattern()).map((part, i) => i % 2 ? `<mark>${escapeHtml(part)}</mark>` : escapeHtml(part)).join("");
     }
     function renderList() {
       const q = state.query;
       const available = readablePages();
-      const results = q ? searchResults(q) : available.slice().reverse().map(p => ({story:story(), storyIndex:state.storyIndex, page:p}));
-      $("resultInfo").textContent = !q ? `《${story().title}》共 ${available.length} 頁，由新到舊` : results.length ? `所有日記中有 ${results.length} 頁符合` : "找不到符合的頁面，換個較短的詞試試。";
+      const results = q ? searchResults() : available.slice().reverse().map(p => ({story:story(), storyIndex:state.storyIndex, page:p}));
+      $("resultInfo").textContent = !q ? `《${story().title}》共 ${available.length} 頁，由新到舊` : results.length ? `所有日記中有 ${results.length} 頁符合` : "找不到符合的頁面。可以搜尋標題、正文、留言和日期，多個詞用空白隔開。";
       $("pageList").innerHTML = results.map(result => {
         const p = result.page;
         const active = !state.home && result.storyIndex === state.storyIndex && p.pid === state.pid;
-        return `<button type="button" class="page-btn ${active ? "active" : ""}" ${active ? 'aria-current="page"' : ""} data-story-index="${result.storyIndex}" data-pid="${p.pid}"><small>${escapeHtml(p.date || ("#" + p.pid))}</small><span>${markText(p.title || "(無標題)", q)}${q ? `<span class="hit-story">${escapeHtml(result.story.title)}</span><span class="hit-text">${snippet(p, q)}</span>` : ""}</span></button>`;
+        return `<button type="button" class="page-btn ${active ? "active" : ""}" ${active ? 'aria-current="page"' : ""} data-story-index="${result.storyIndex}" data-pid="${p.pid}"><small>${escapeHtml(p.date || ("#" + p.pid))}</small><span>${markText(p.title || "(無標題)")}${q ? `<span class="hit-story">${escapeHtml(result.story.title)}</span><span class="hit-text">${snippet(p)}</span>` : ""}</span></button>`;
       }).join("");
       $("pageList").querySelectorAll("button").forEach(btn => btn.addEventListener("click", () => {
         setMenu(false);
-        openPage(Number(btn.dataset.storyIndex), Number(btn.dataset.pid), true);
+        openPage(Number(btn.dataset.storyIndex), Number(btn.dataset.pid), true, Boolean(state.query));
       }));
+      const items = [...$("pageList").children];
+      const entry = $("pageList").querySelector(".active") || items[0];
+      items.forEach(item => { item.tabIndex = item === entry ? 0 : -1; });
       revealActive();
     }
     function revealActive() {
@@ -1099,10 +1176,12 @@ READER_HTML = r"""<!doctype html>
       const title = p.title || "(無標題)";
       document.title = `${title} · ${s.title}`;
       $("pageTitle").textContent = title;
-      $("pageMeta").textContent = `${s.title} / ${s.author} / 第 ${p.pid} 頁${p.date ? " / " + p.date : ""}`;
-      $("pageBody").classList.toggle("empty-body", !hasText(p.htmlBody));
-      $("pageBody").innerHTML = safeHtml(p.htmlBody) || "<p class='empty'>這一頁沒有正文。</p>";
-      $("pageSelect").innerHTML = pages.slice().reverse().map(item => `<option value="${item.pid}">第 ${item.pid} 頁${item.date ? " / " + escapeHtml(item.date) : ""} / ${escapeHtml(item.title || "(無標題)")}</option>`).join("");
+      $("pageMeta").textContent = `${s.title} / ${s.author} / ${pageLabel(p)}${p.date ? " / " + p.date : ""}`;
+      if (hasBody(p)) $("pageBody").replaceChildren(...safeNodes(p.htmlBody));
+      else $("pageBody").innerHTML = "<p class='empty'>這一頁沒有正文。</p>";
+      renderPartner(s, p);
+      rememberPage();
+      $("pageSelect").innerHTML = pageOptions(pages);
       $("pageSelect").value = String(p.pid);
       setNeighbour(pages[index - 1], ["prevPage", "quickPrev"], "footPrev", "上一頁");
       setNeighbour(pages[index + 1], ["nextPage", "quickNext"], "footNext", "下一頁");
@@ -1110,38 +1189,60 @@ READER_HTML = r"""<!doctype html>
       $("commentsTitle").textContent = comments.length ? `提問與回覆（${comments.length}）` : "提問與回覆";
       $("comments").innerHTML = comments.length ? comments.map(renderComment).join("") : "<div class='empty'>這一頁沒有提問或回覆。</div>";
       $("comments").querySelectorAll("button").forEach(btn => btn.addEventListener("click", () => focusPair(btn.dataset.index, ".comment-pin")));
-      if (state.query) [$("pageBody"), $("comments")].forEach(node => highlight(node, state.query));
       renderCommentPins(comments);
+      refreshHighlights();
     }
     function setNeighbour(target, buttonIds, footId, label) {
       buttonIds.forEach(id => { $(id).disabled = !target; });
       $(footId).hidden = !target;
       $(footId).innerHTML = target ? `<small>${label}</small><span>${escapeHtml(target.title || "(無標題)")}</span>` : "";
     }
-    function safeHtml(markup) {
-      // DOMParser 不會執行內容或載入圖片；先移除日記頁面中可執行的部分再放進閱讀器。
-      const doc = new DOMParser().parseFromString(markup || "", "text/html");
-      doc.querySelectorAll("script,link,meta,base").forEach(node => node.remove());
+    function renderPartner(s, p) {
+      // 日記兩本一組；連到對方日期最接近的一頁。
+      const index = state.storyIndex ^ 1;
+      const partner = state.stories[index];
+      const link = $("partnerLink");
+      link.hidden = !partner;
+      if (!partner) return;
+      const pages = readablePages(partner);
+      const distance = item => Math.abs(Date.parse(item.date) - Date.parse(p.date));
+      const target = pages.reduce((best, item) => distance(item) < distance(best) || Number.isNaN(distance(best)) ? item : best);
+      link.dataset.storyIndex = index;
+      link.dataset.pid = target.pid;
+      link.textContent = `對方的日記：${partner.title}${target.date ? `（${target.date}）` : ""}`;
+    }
+    function safeNodes(markup) {
+      // DOMParser 不會執行內容。直接搬移節點，不再轉回字串，避免重新解析後又出現可執行的部分。
+      const doc = new DOMParser().parseFromString("<body>" + (markup || ""), "text/html");
+      doc.querySelectorAll("script,noscript,link,meta,base").forEach(node => node.remove());
       doc.querySelectorAll("*").forEach(node => [...node.attributes].forEach(attr => {
         const scheme = attr.value.replace(/[\u0000-\u0020]/g, "").toLowerCase();
         if (/^on|^srcdoc$/i.test(attr.name) || /^(javascript|vbscript|data:text\/html)/.test(scheme)) node.removeAttribute(attr.name);
       }));
-      return doc.body.innerHTML.trim();
+      return [...doc.body.childNodes];
     }
-    function highlight(root, q) {
+    function refreshHighlights() {
+      document.querySelectorAll("mark[data-hit]").forEach(mark => {
+        const parent = mark.parentNode;
+        mark.replaceWith(...mark.childNodes);
+        parent.normalize();
+      });
+      if (state.terms.length) [$("pageBody"), $("comments")].forEach(highlight);
+    }
+    function highlight(root) {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       const nodes = [];
-      while (walker.nextNode()) nodes.push(walker.currentNode);
+      while (walker.nextNode()) if (!walker.currentNode.parentElement.closest("style,button,svg")) nodes.push(walker.currentNode);
       nodes.forEach(node => {
-        let rest = node;
-        let at;
-        while ((at = rest.data.toLowerCase().indexOf(q)) >= 0 && at + q.length <= rest.length) {
-          const hit = rest.splitText(at);
-          rest = hit.splitText(q.length);
+        const parts = node.data.split(termPattern());
+        if (parts.length < 2) return;
+        node.replaceWith(...parts.map((part, i) => {
+          if (!(i % 2)) return part;
           const mark = document.createElement("mark");
-          hit.replaceWith(mark);
-          mark.appendChild(hit);
-        }
+          mark.dataset.hit = "";
+          mark.textContent = part;
+          return mark;
+        }));
       });
     }
     function commentRx(comment) {
@@ -1165,7 +1266,9 @@ READER_HTML = r"""<!doctype html>
         button.addEventListener("click", () => focusPair(idx, ".comment"));
         body.appendChild(button);
       });
-      body.classList.toggle("has-pins", Boolean(body.querySelector(".comment-pin")));
+      const pinCount = body.querySelectorAll(".comment-pin").length;
+      body.classList.toggle("has-pins", pinCount > 0);
+      body.style.minHeight = pinCount ? `${pinCount * 30 + 6}px` : "";
       layoutPins();
     }
     function layoutPins() {
@@ -1178,11 +1281,14 @@ READER_HTML = r"""<!doctype html>
       for (let i = pins.length - 1, limit = height - gap; i >= 0; i--, limit -= gap) tops[i] = Math.min(tops[i], limit);
       pins.forEach((pin, i) => { pin.style.top = `${tops[i]}px`; });
     }
-    function focusPair(index, targetSelector) {
+    function markPair(index) {
       document.querySelectorAll(".comment.active,.comment-pin.active").forEach(node => node.classList.remove("active"));
-      const pair = document.querySelectorAll(`.comment[data-index="${index}"],.comment-pin[data-index="${index}"]`);
+      const pair = [...document.querySelectorAll(`.comment[data-index="${index}"],.comment-pin[data-index="${index}"]`)];
       pair.forEach(node => node.classList.add("active"));
-      const target = [...pair].find(node => node.matches(targetSelector));
+      return pair;
+    }
+    function focusPair(index, targetSelector) {
+      const target = markPair(index).find(node => node.matches(targetSelector));
       if (!target) return;
       const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
       target.scrollIntoView({behavior:calm ? "auto" : "smooth", block:"center"});
@@ -1190,7 +1296,7 @@ READER_HTML = r"""<!doctype html>
     }
     function renderComment(c, index) {
       const items = c.items && c.items.length ? c.items : [{author:c.displayAuthor || c.header, dateText:"", text:c.text || ""}];
-      const number = Number.isFinite(commentRx(c)) ? `<button type="button" class="comment-num" data-index="${index}" title="回到原文位置" aria-label="提問 ${index + 1}，回到原文位置">${index + 1}</button>` : "";
+      const number = Number.isFinite(commentRx(c)) ? `<button type="button" class="comment-num" data-index="${index}" title="回到原文大約位置" aria-label="提問 ${index + 1}，回到原文大約位置">${index + 1}</button>` : "";
       return `<div class="comment" data-index="${index}" tabindex="-1">${number}${items.map(item => `<div class="reply"><div><span class="reply-author">${escapeHtml(item.author || item.account || "")}</span> <span class="meta">${escapeHtml(item.dateText || "")}</span></div><div>${escapeHtml(item.text || "")}</div></div>`).join("")}</div>`;
     }
     function render() {
@@ -1204,8 +1310,8 @@ READER_HTML = r"""<!doctype html>
         return;
       }
       document.title = "交換日記離線閱讀器";
-      const pages = readablePages().slice().reverse();
-      $("pageSelect").innerHTML = '<option value="" disabled selected>選擇頁面</option>' + pages.map(p => `<option value="${p.pid}">第 ${p.pid} 頁${p.date ? " / " + escapeHtml(p.date) : ""} / ${escapeHtml(p.title || "(無標題)")}</option>`).join("");
+      renderHomeCovers();
+      $("pageSelect").innerHTML = '<option value="" disabled selected>選擇頁面</option>' + pageOptions(readablePages());
       $("prevPage").disabled = $("nextPage").disabled = true;
     }
     function escapeHtml(value) {
@@ -1303,10 +1409,14 @@ def run_cli(command) -> None:
     """Run a command, reporting expected problems as one readable line."""
     try:
         command()
-    except requests.RequestException as exc:
-        raise SystemExit(f"連線 Episode 失敗，請檢查網路後再試一次。（{type(exc).__name__}）")
-    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+    except ReaderError as exc:
         raise SystemExit(f"錯誤：{exc}")
+    except requests.HTTPError as exc:
+        raise SystemExit(f"Episode 回應錯誤（HTTP {exc.response.status_code}）：{exc.response.url}")
+    except requests.exceptions.JSONDecodeError:
+        raise SystemExit("Episode 回傳了無法解析的內容，網站可能正在維護，請稍後再試。")
+    except (requests.ConnectionError, requests.Timeout) as exc:
+        raise SystemExit(f"連線 Episode 失敗，請檢查網路後再試一次。（{type(exc).__name__}）")
 
 
 if __name__ == "__main__":

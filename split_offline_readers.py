@@ -9,7 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 from urllib.parse import urlparse
 
-from download_episode_diaries import clean_comment_date, load_account_config, parse_story_url, run_cli, sanitize_offline_markup, write_reader
+from download_episode_diaries import ReaderError, clean_comment_date, load_account_config, parse_story_url, run_cli, sanitize_offline_markup, write_reader
 
 
 ROOT = Path.cwd()
@@ -77,7 +77,7 @@ def iter_asset_paths(stories):
     for match in re.finditer(r"assets/([^\"'<>)\s\\]+)", text):
         rel = "assets/" + match.group(1).split("?", 1)[0]
         path = Path(rel)
-        if path.suffix.lower() not in {".html", ".htm"}:
+        if ".." not in path.parts and path.suffix.lower() not in {".html", ".htm"}:
             yield path
 
 
@@ -142,10 +142,15 @@ def build_package(account, all_manifest: dict, story_by_url: dict, inline_images
     wanted_urls = [canonical_url(url) for url in account.story_urls]
     missing_urls = [url for url in wanted_urls if url not in story_by_url]
     if missing_urls:
-        raise ValueError("合併閱讀器裡沒有這些日記，請先重新執行 download_episode_diaries.py：" + "、".join(missing_urls))
+        raise ReaderError(
+            "合併閱讀器裡沒有這些日記，請先確認 story_urls。若要重新下載，清單請保留所有想留下的日記，"
+            "因為下載會覆寫合併閱讀器：" + "、".join(missing_urls)
+        )
 
     slug = package_slug(account.account)
-    out_dir = DEST / slug
+    final_dir = DEST / slug
+    # Build beside the existing reader and swap at the end, so a failure keeps the old one.
+    out_dir = DEST / f"{slug}.partial"
     if out_dir.exists():
         shutil.rmtree(out_dir)
     (out_dir / "data" / "stories").mkdir(parents=True)
@@ -165,8 +170,8 @@ def build_package(account, all_manifest: dict, story_by_url: dict, inline_images
             "avatar": story.get("avatar", ""),
             "url": story["url"],
             "sid": story["sid"],
-            "tailPid": story["tailPid"],
-            "pageCount": story["pageCount"],
+            "tailPid": story.get("tailPid", 0),
+            "pageCount": story.get("pageCount", len(story["pages"])),
             "path": story_path,
         })
 
@@ -200,10 +205,13 @@ def build_package(account, all_manifest: dict, story_by_url: dict, inline_images
             missing_assets.append(rel.as_posix())
     if inline_images:
         inline_image_assets(out_dir)
+    if final_dir.exists():
+        shutil.rmtree(final_dir)
+    out_dir.rename(final_dir)
 
     return {
         "account": account.account,
-        "folder": str(out_dir),
+        "folder": str(final_dir),
         "stories": [story["title"] for story in selected_stories],
         "pages": sum(len(story["pages"]) for story in selected_stories),
         "comments": sum(len(page.get("comments", [])) for story in selected_stories for page in story["pages"]),

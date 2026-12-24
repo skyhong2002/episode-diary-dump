@@ -88,8 +88,9 @@ class ReaderTest(unittest.TestCase):
         self.run_tool(splitter)
         for index in (source / "index.html", self.root / "by_account/demo/index.html"):
             page = index.read_text(encoding="utf-8")
-            block = re.search(r"<script>\nwindow\.EPISODE_DIARY_DATA = (.*?);\n</script>", page, re.S)
-            stories = json.loads(block.group(1))["stories"]
+            # Stop at the first closing tag, as a browser does.
+            block = re.search(r"<script>\nwindow\.EPISODE_DIARY_DATA = (.*?)</script>", page, re.S)
+            stories = json.loads(block.group(1).rstrip().rstrip(";"))["stories"]
             self.assertIn("<script>window.leaked = 1</script><!-- note -->", stories[0]["pages"][1]["htmlBody"])
             self.assertNotIn(CONFIG["password"], page)
 
@@ -113,6 +114,10 @@ class ReaderTest(unittest.TestCase):
             self.run_tool(splitter)
         self.assertTrue((self.root / "by_account/demo/index.html").exists())
 
+    def test_split_never_copies_files_outside_assets(self):
+        paths = list(splitter.iter_asset_paths(["assets/ok.png assets/../../account.json"]))
+        self.assertEqual([Path("assets/ok.png")], paths)
+
     def test_expected_problems_are_one_line_messages(self):
         with self.assertRaisesRegex(SystemExit, "找不到設定檔 account.json"):
             self.run_tool(downloader)
@@ -121,6 +126,13 @@ class ReaderTest(unittest.TestCase):
             self.run_tool(downloader, login_code=9)
         self.assertIn("登入失敗", str(failed.exception))
         self.assertNotIn(CONFIG["account"], str(failed.exception))
+
+    def test_server_errors_show_the_status_not_a_network_hint(self):
+        def fail():
+            raise downloader.requests.HTTPError(response=mock.Mock(status_code=503, url="https://episode.cc/x"))
+
+        with self.assertRaisesRegex(SystemExit, "HTTP 503"):
+            downloader.run_cli(fail)
 
 
 if __name__ == "__main__":
