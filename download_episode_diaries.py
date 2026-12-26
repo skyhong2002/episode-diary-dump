@@ -1283,7 +1283,7 @@ READER_HTML = r"""<!doctype html>
     }
     function localCss(css) {
       // 逐一看註解、url(…) 與字串，只換掉指向外部的；data: 與本機素材保持原樣。
-      return css.replace(/\/\*[\s\S]*?\*\/|url\(\s*(?:"[^"]*"?|'[^']*'?|[^)]*)\s*\)?|"[^"]*"?|'[^']*'?/gi, token => {
+      return css.replace(/\/\*[\s\S]*?\*\/|url\(\s*(?:"[^"\\\n]*(?:\\[\s\S][^"\\\n]*)*"?|'[^'\\\n]*(?:\\[\s\S][^'\\\n]*)*'?|[^)]*)\s*\)?|"[^"\\\n]*(?:\\[\s\S][^"\\\n]*)*"?|'[^'\\\n]*(?:\\[\s\S][^'\\\n]*)*'?/gi, token => {
         if (token.startsWith("/*")) return token;
         const value = token.replace(/^url\(\s*/i, "").replace(/\s*\)$/, "").replace(/^["']|["']$/g, "");
         return isRemote(value) ? (/^url/i.test(token) ? 'url("about:invalid")' : '"about:invalid"') : token;
@@ -1304,11 +1304,11 @@ READER_HTML = r"""<!doctype html>
         if (loadsImage && isRemote(attr.value)) node.removeAttribute(attr.name);
       }));
       doc.querySelectorAll("img[src],embed[src],object[data]").forEach(node => {
-        const source = node.getAttribute("src") || node.getAttribute("data") || "";
+        const source = node.getAttribute(node.localName === "object" ? "data" : "src") || "";
         if (!isRemote(source)) return;
         const url = new URL(source, location.href);
         if (node.localName !== "img" && !/^image\//i.test(node.type) && !/\.(png|jpe?g|gif|webp|avif|svg|bmp)$/i.test(url.pathname)) return;
-        node.replaceWith(missingImage(node.alt, url.protocol === "file:" ? `https:${source.trim()}` : url.href));
+        node.replaceWith(missingImage(node.alt, url.href.replace(/^file:/, "https:")));
       });
     }
     function missingImage(alt, remoteUrl) {
