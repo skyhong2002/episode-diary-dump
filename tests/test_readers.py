@@ -129,6 +129,28 @@ class ReaderTest(unittest.TestCase):
         for slug in cleaned:
             self.assertRegex(slug, r"^(account|mika-1)-[0-9a-f]{8}$")
 
+    def test_reader_name_cannot_replace_summary_or_unrelated_files(self):
+        self.write_config(account="summary.json@example.invalid")
+        self.run_tool(downloader)
+        self.run_tool(splitter)
+        dest = self.root / "by_account"
+        summary = json.loads((dest / "summary.json").read_text(encoding="utf-8"))
+        self.assertTrue((Path(summary["folder"]) / "index.html").is_file())
+        self.write_config()
+        summary_path = dest / "summary.json"
+        summary_path.rename(dest / "saved.json")
+        summary_path.mkdir()
+        with self.assertRaises(SystemExit):
+            self.run_tool(splitter)
+        self.assertFalse((dest / "demo").exists())
+        summary_path.rmdir()
+        (dest / "demo").mkdir()
+        other = dest / "demo/notes.txt"
+        other.write_text("keep", encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            self.run_tool(splitter)
+        self.assertEqual("keep", other.read_text(encoding="utf-8"))
+
     def test_failed_split_keeps_the_previous_reader(self):
         self.write_config()
         self.run_tool(downloader)
@@ -151,6 +173,45 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual("previous", (final / "keep.txt").read_text(encoding="utf-8"))
             self.assertEqual(["demo", "summary.json"], self.split_folders())
 
+    def test_split_preserves_legacy_or_different_owner(self):
+        self.write_config(account="mika+1@example.invalid")
+        self.run_tool(downloader)
+        self.run_tool(splitter)
+        dest = self.root / "by_account"
+        old = dest / "mika-1"
+        (dest / splitter.package_slug("mika+1")).rename(old)
+        self.write_config(account="mika-1@example.invalid")
+        for legacy in (False, True):
+            if legacy:
+                (old / ".reader-owner").unlink()
+            with self.assertRaises(SystemExit):
+                self.run_tool(splitter)
+            self.assertTrue((old / "index.html").is_file())
+
+    def test_summary_failure_rolls_back_reader(self):
+        self.write_config()
+        self.run_tool(downloader)
+        self.run_tool(splitter)
+        dest = self.root / "by_account"
+        previous = (dest / "summary.json").read_bytes()
+        marker = dest / "demo/keep.txt"
+        marker.touch()
+        self.write_config(account="demo@second.invalid")
+        with mock.patch.object(Path, "replace", side_effect=PermissionError()), self.assertRaises(SystemExit):
+            self.run_tool(splitter)
+        self.assertTrue(marker.exists())
+        self.assertEqual(previous, (dest / "summary.json").read_bytes())
+        self.assertEqual(["demo", "summary.json"], self.split_folders())
+
+    def test_split_uses_download_order_without_duplicate_urls(self):
+        second = "https://episode.cc/read/xiaohe/orbit"
+        self.write_config(story_urls=[STORY_URL, STORY_URL + "?pid=2", second])
+        self.run_tool(downloader)
+        self.run_tool(splitter)
+        manifest = self.root / "by_account/demo/data/manifest.json"
+        stories = json.loads(manifest.read_text(encoding="utf-8"))["stories"]
+        self.assertEqual([STORY_URL, second], [s["url"] for s in stories])
+
     def test_previous_reader_is_never_deleted_when_it_cannot_be_put_back(self):
         self.write_config()
         self.run_tool(downloader)
@@ -169,6 +230,24 @@ class ReaderTest(unittest.TestCase):
         self.assertIn(str(kept[0].parent), self.printed)
         self.assertIn(str(kept[0].parent), self.run_tool(splitter))
         self.assertTrue(kept[0].exists())
+
+    def test_failed_install_keeps_backup_if_destination_is_taken(self):
+        self.write_config()
+        self.run_tool(downloader)
+        self.run_tool(splitter)
+        rename = Path.rename
+
+        def take_destination(path, target):
+            if path.name == "new":
+                target.mkdir()
+                (target / "other.txt").touch()
+            return rename(path, target)
+
+        with mock.patch.object(Path, "rename", take_destination), self.assertRaises(SystemExit):
+            self.run_tool(splitter)
+        dest = self.root / "by_account"
+        self.assertTrue((dest / "demo/other.txt").is_file())
+        self.assertTrue(list(dest.glob(".building-*/previous/index.html")))
 
     def test_split_leaves_out_failures_of_other_diaries(self):
         self.write_config()
@@ -204,6 +283,15 @@ class ReaderTest(unittest.TestCase):
     def test_split_never_copies_files_outside_assets(self):
         paths = list(splitter.iter_asset_paths(["assets/ok.png assets/../../account.json"]))
         self.assertEqual([Path("assets/ok.png")], paths)
+
+    def test_split_skips_assets_linked_outside_the_archive(self):
+        self.write_config()
+        self.run_tool(downloader)
+        image = next((self.root / "offline_reader/assets").glob("*.png"))
+        image.unlink()
+        image.symlink_to(self.root / "account.json")
+        self.run_tool(splitter, "--inline-images")
+        self.assertFalse((self.root / "by_account/demo/assets" / image.name).exists())
 
     def test_expected_problems_are_one_line_messages(self):
         with self.assertRaisesRegex(SystemExit, "找不到設定檔 account.json"):

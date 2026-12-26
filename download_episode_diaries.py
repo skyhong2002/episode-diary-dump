@@ -480,6 +480,7 @@ READER_HTML = r"""<!doctype html>
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="img-src 'self' data: blob:">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>艾比索交換日記離線閱讀器</title>
   <style>
@@ -922,7 +923,7 @@ READER_HTML = r"""<!doctype html>
       });
       $("pageSelect").addEventListener("change", e => { openPage(state.storyIndex, Number(e.target.value), {remember:true}); setMenu(false); });
       $("clearSearch").addEventListener("click", () => { clearSearch(); renderList(); $("searchInput").focus(); });
-      $("orderToggle").addEventListener("click", () => { 
+      $("orderToggle").addEventListener("click", () => {
         state.oldestFirst = !state.oldestFirst;
         renderList();
         renderPageOptions();
@@ -1028,7 +1029,7 @@ READER_HTML = r"""<!doctype html>
       return Boolean((html || "").replace(/<[^>]*>/g, "").replace(/&nbsp;|&#160;|\s/gi, ""));
     }
     function hasBody(p) {
-      return hasText(p.htmlBody) || /<(img|picture|iframe|video|audio|embed)\b/i.test(p.htmlBody || "");
+      return hasText(p.htmlBody) || /<(img|picture|iframe|video|audio|embed|object|svg)\b/i.test(p.htmlBody || "");
     }
     function hasPageContent(p) {
       return hasBody(p) || Boolean((p.comments || []).length);
@@ -1164,21 +1165,22 @@ READER_HTML = r"""<!doctype html>
     }
     function pageText(p) {
       if (!textCache.has(p)) {
-        const text = [p.title, p.date, p.text, ...(p.comments || []).flatMap(c => c.items && c.items.length ? c.items.map(i => `${i.author || ""} ${i.text || ""}`) : [c.header, c.text])].filter(Boolean).join(" ");
-        textCache.set(p, text);
+        const body = textNodes(safeBody(p.htmlBody)).map(node => node.data).join("");
+        const text = [p.title, p.date, body, ...(p.comments || []).flatMap(c => c.items && c.items.length ? c.items.map(i => `${i.author || ""} ${i.text || ""}`) : [c.header, c.text])].filter(Boolean).join(" ");
+        textCache.set(p, {body, text});
       }
       return textCache.get(p);
     }
     function searchResults() {
       return state.stories.flatMap((s, storyIndex) => inOrder(readablePages(s))
-        .filter(p => { const text = pageText(p).toLowerCase(); return state.terms.every(forms => forms.some(form => text.includes(form))); })
+        .filter(p => { const text = pageText(p).text.toLowerCase(); return state.terms.every(forms => forms.some(form => text.includes(form))); })
         .map(p => ({story:s, storyIndex, page:p})));
     }
     function termPattern() {
       return new RegExp(`(${state.terms.flat().map(term => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
     }
     function snippet(p) {
-      const fields = [p.text, ...(p.comments || []).flatMap(c => c.items && c.items.length ? c.items.map(i => `${i.author || ""}：${i.text || ""}`) : [c.text])];
+      const fields = [pageText(p).body, ...(p.comments || []).flatMap(c => c.items && c.items.length ? c.items.map(i => `${i.author || ""}：${i.text || ""}`) : [c.text])];
       const text = fields.find(value => value && value.search(termPattern()) >= 0);
       if (!text) return "";
       const start = Math.max(0, text.search(termPattern()) - 12);
@@ -1263,6 +1265,9 @@ READER_HTML = r"""<!doctype html>
       link.textContent = `對方的日記：${partner.title}${target.date ? `（${target.date}）` : ""}`;
     }
     function safeNodes(markup) {
+      return [...safeBody(markup).childNodes];
+    }
+    function safeBody(markup) {
       // DOMParser 不會執行內容。直接搬移節點，不再轉回字串，避免重新解析後又出現可執行的部分。
       const doc = new DOMParser().parseFromString("<body>" + (markup || ""), "text/html");
       doc.querySelectorAll("script,noscript,link,meta,base,animate,set").forEach(node => node.remove());
@@ -1272,7 +1277,7 @@ READER_HTML = r"""<!doctype html>
       }));
       blockRemoteImages(doc);
       doc.querySelectorAll("img:not([alt]),img[alt='']").forEach(img => { img.alt = UNNAMED_IMAGE; });
-      return [...doc.body.childNodes];
+      return doc.body;
     }
     function isRemote(value) {
       try {
@@ -1333,11 +1338,15 @@ READER_HTML = r"""<!doctype html>
       });
       if (state.terms.length) [$("pageBody"), ...$("comments").querySelectorAll(".reply span, .reply > div:last-child")].forEach(highlight);
     }
-    function highlight(root) {
-      // 搜尋看的是整頁文字，詞可能跨過粗體、連結等格式；先接成一段找範圍，再分別標在原本的文字節點上。
+    function textNodes(root) {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       const nodes = [];
       while (walker.nextNode()) if (!walker.currentNode.parentElement.closest("style,button,svg,.image-missing")) nodes.push(walker.currentNode);
+      return nodes;
+    }
+    function highlight(root) {
+      // 搜尋看的是整頁文字，詞可能跨過粗體、連結等格式；先接成一段找範圍，再分別標在原本的文字節點上。
+      const nodes = textNodes(root);
       const hits = [...nodes.map(node => node.data).join("").matchAll(termPattern())].map(match => [match.index, match.index + match[0].length]);
       let offset = 0;
       nodes.forEach(node => {

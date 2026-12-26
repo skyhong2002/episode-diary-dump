@@ -73,8 +73,8 @@ def canonical_url(url: str) -> str:
 def package_slug(account: str) -> str:
     local = account.split("@", 1)[0]
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", local).strip("-")
-    # "." and ".." would point at the output folder itself or its parent.
-    if slug == local and slug.strip("."):
+    # Reserve the summary file as well as "." and "..".
+    if slug == local and slug.strip(".") and slug.lower() != "summary.json":
         return slug
     # Different accounts can look the same once cleaned up, so keep their folders apart.
     return f"{slug.strip('.') or 'account'}-{hashlib.sha1(local.encode('utf-8')).hexdigest()[:8]}"
@@ -167,12 +167,19 @@ def failures_for(stories: list, failures: dict) -> dict:
     return {url: reason for url, reason in failures.items() if url in wanted}
 
 
-def replace_reader(new_dir: Path, final_dir: Path, backup_dir: Path) -> None:
-    """Swap in a finished reader, putting the old one back if that fails."""
+def replace_reader(work_dir: Path, final_dir: Path) -> None:
+    """Keep the previous reader until the staged summary is installed too."""
+    new_dir = work_dir / "new"
+    backup_dir = work_dir / "previous"
     try:
         if final_dir.exists():
             final_dir.rename(backup_dir)
         new_dir.rename(final_dir)
+        try:
+            (work_dir / "summary.json").replace(DEST / "summary.json")
+        except BaseException:
+            final_dir.rename(new_dir)
+            raise
     except BaseException:
         if backup_dir.exists() and not final_dir.exists():
             backup_dir.rename(final_dir)
@@ -180,7 +187,7 @@ def replace_reader(new_dir: Path, final_dir: Path, backup_dir: Path) -> None:
 
 
 def build_package(account, all_manifest: dict, story_by_url: dict, inline_images: bool = False) -> dict:
-    wanted_urls = [canonical_url(url) for url in account.story_urls]
+    wanted_urls = list(dict.fromkeys(canonical_url(url) for url in account.story_urls))
     missing_urls = [url for url in wanted_urls if url not in story_by_url]
     if missing_urls:
         raise ReaderError(
@@ -189,25 +196,39 @@ def build_package(account, all_manifest: dict, story_by_url: dict, inline_images
         )
 
     final_dir = DEST / package_slug(account.account)
+    # Older versions mapped distinct account names to the same folder. Never
+    # infer ownership from the name alone or add a login to the reader data.
+    local = account.account.split("@", 1)[0]
+    owner = hashlib.sha256(local.encode("utf-8")).hexdigest()
+    marker = final_dir / ".reader-owner"
+    if final_dir.exists() or final_dir.is_symlink():
+        if (final_dir.is_symlink() or not (final_dir / "data/manifest.json").is_file()
+                or marker.is_symlink() or not marker.is_file() or marker.read_bytes() != owner.encode("ascii")):
+            raise ReaderError("無法確認舊分冊屬於這個帳號，請先將原資料夾改名保留，再重新執行。")
     # Build in a new folder of our own beside the readers and swap at the end, so a
     # failure keeps the old reader and no other account's folder is ever touched.
     work_dir = Path(tempfile.mkdtemp(prefix=".building-", dir=DEST))
     backup_dir = work_dir / "previous"
+    installed = False
     try:
-        summary = write_package(work_dir / "new", wanted_urls, all_manifest, story_by_url, inline_images)
+        stats = write_package(work_dir / "new", wanted_urls, all_manifest, story_by_url, inline_images)
+        summary = {"account": account.account, "folder": str(final_dir), **stats}
         try:
-            replace_reader(work_dir / "new", final_dir, backup_dir)
+            (work_dir / "new" / marker.name).write_text(owner, encoding="ascii")
+            (work_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+            replace_reader(work_dir, final_dir)
+            installed = True
         except OSError as exc:
             # The original message contains the account-based folder name.
             raise ReaderError(f"無法換上新的閱讀器，請確認輸出資料夾可以寫入。（{exc.strerror or type(exc).__name__}）")
     finally:
-        if backup_dir.exists() and not final_dir.exists():
+        if not installed and backup_dir.exists():
             print(f"無法放回舊的閱讀器，內容仍完整保留在：{backup_dir}", file=sys.stderr)
         else:
             shutil.rmtree(work_dir, ignore_errors=True)
             if work_dir.exists():
                 print(f"暫存資料夾沒有清乾淨，可以手動刪除：{work_dir}", file=sys.stderr)
-    return {"account": account.account, "folder": str(final_dir), **summary}
+    return summary
 
 
 def write_package(out_dir: Path, wanted_urls: list, all_manifest: dict, story_by_url: dict, inline_images: bool) -> dict:
@@ -251,10 +272,11 @@ def write_package(out_dir: Path, wanted_urls: list, all_manifest: dict, story_by
 
     copied_assets = set()
     missing_assets = []
+    assets = SOURCE.resolve() / "assets"
     for rel in sorted(set(iter_asset_paths([selected_stories, manifest["eventIntros"]])) | set(COMMON_ASSETS)):
         src = SOURCE / rel
         dst = out_dir / rel
-        if is_file(src):
+        if is_file(src) and src.resolve().is_relative_to(assets):
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
             copied_assets.add(rel.as_posix())
@@ -300,10 +322,12 @@ def main() -> None:
         story_by_url[canonical_url(story["url"])] = story
 
     DEST.mkdir(exist_ok=True)
+    summary_path = DEST / "summary.json"
+    if summary_path.is_symlink() or summary_path.is_dir():
+        raise ReaderError("summary.json 位置已有連結或資料夾，請先移開再重試。")
     for left in DEST.glob(".building-*/previous"):
         print(f"上次更新中斷，舊的閱讀器仍保留在：{left}", file=sys.stderr)
     summary = build_package(account, all_manifest, story_by_url, args.inline_images)
-    (DEST / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     # Terminal output may be shared, and the folder name comes from the account.
     print(json.dumps({**{key: value for key, value in summary.items() if key != "account"}, "folder": str(DEST)}, ensure_ascii=False))
 
