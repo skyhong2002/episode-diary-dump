@@ -21,3 +21,6 @@ jobs:
 
       - name: Compile scripts
         run: python -m py_compile download_episode_diaries.py split_offline_readers.py
+
+      - name: Run tests
+        run: python -m unittest discover -s tests

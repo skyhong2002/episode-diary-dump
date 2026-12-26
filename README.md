@@ -12,7 +12,9 @@
 
 - 下載單一 Episode 帳號可讀取的 `/read/<author>/<story>` 日記。
 - 保存頁面文字、HTML 內容、圖片素材、留言、回覆與頁面 metadata。
-- 產生深色、響應式、可搜尋瀏覽的離線 `index.html`。
+- 產生深色、響應式、可搜尋瀏覽的離線 `index.html`，手機與桌機都能讀。
+- 一次搜尋所有日記的標題、正文與留言，並標出符合的文字。
+- 提問以編號對應原文位置，可以來回跳轉。
 - 可把合併後的 archive 拆成「每個帳號/交換對象一份」的獨立閱讀器。
 - 預設不追蹤帳密與下載後的私人日記內容，適合整理後發布到 GitHub。
 
@@ -71,7 +73,11 @@ offline_reader/
   assets/
 ```
 
-打開 `offline_reader/index.html` 就可以離線閱讀。
+打開 `offline_reader/index.html` 就可以離線閱讀。`index.html` 需要和 `data/`、`assets/` 放在一起；
+搬到別的裝置時請移動整個資料夾。閱讀時可以用鍵盤 ← → 翻頁。
+沒有保存到的圖片不會自動連網載入；若提示附有原網址，可以自己點開。
+內嵌的影片、音訊和網頁仍可能連網，若要完全離線閱讀，請先中斷網路。
+封面會提供「繼續讀」，讀到哪一頁只記在你自己的瀏覽器裡。
 
 也可以指定設定檔與輸出位置：
 
@@ -99,6 +105,14 @@ offline_reader_by_account/
   summary.json
 ```
 
+資料夾用帳號 `@` 前的部分命名。含有特殊字元或與 `summary.json` 撞名時會加上短代碼。
+若兩個帳號的 `@` 前部分完全相同，後做的分冊會取代先做的，請先將舊資料夾改名保留。
+
+新版用分冊中的隱藏檔 `.reader-owner` 核對帳號的 `@` 前部分。請保留這個檔案。
+如果舊版分冊沒有這個檔案，或名稱相同但歸屬不同，程式會停止。請先將原資料夾改名備份，再重新執行。
+更新分冊和 `summary.json` 失敗時會保留舊版，無法放回原處時會顯示備份位置。
+`summary.json` 含有完整帳號，請勿公開分享。
+
 有些 Android 檔案選擇器或 `content://` 開啟方式會讓相對圖片路徑失效。這時
 可以把圖片 inline 到 HTML：
 
@@ -110,10 +124,11 @@ python split_offline_readers.py --config account.json --inline-images
 
 ## CI
 
-GitHub Actions 會在 push 與 pull request 時安裝依賴並編譯兩支 Python 腳本：
+GitHub Actions 會在 push 與 pull request 時安裝依賴、編譯兩支 Python 腳本並執行測試：
 
 ```bash
 python -m py_compile download_episode_diaries.py split_offline_readers.py
+python -m unittest discover -s tests
 ```
 
 ## Notes
