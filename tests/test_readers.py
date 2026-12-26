@@ -72,8 +72,11 @@ class ReaderTest(unittest.TestCase):
         with mock.patch.object(downloader, "make_session", lambda: session), \
                 mock.patch.object(downloader.time, "sleep"), \
                 mock.patch.object(sys, "argv", ["tool", *args]), \
-                contextlib.redirect_stdout(output):
-            downloader.run_cli(module.main)
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            try:
+                downloader.run_cli(module.main)
+            finally:
+                self.printed = output.getvalue()
         return output.getvalue()
 
     def write_config(self, **changes):
@@ -106,6 +109,81 @@ class ReaderTest(unittest.TestCase):
         self.run_tool(splitter)
         self.assertTrue((self.root / "by_account/demo/assets/host.png").exists())
 
+    def split_folders(self):
+        return sorted(path.name for path in (self.root / "by_account").iterdir())
+
+    def test_accounts_with_similar_names_keep_their_own_reader(self):
+        self.write_config()
+        self.run_tool(downloader)
+        for account in ("demo.partial", "demo", ".building-demo", "demo"):
+            self.write_config(account=f"{account}@example.invalid")
+            self.run_tool(splitter)
+        self.assertEqual([".building-demo", "demo", "demo.partial", "summary.json"], self.split_folders())
+        for name in (".building-demo", "demo", "demo.partial"):
+            self.assertTrue((self.root / "by_account" / name / "index.html").exists())
+        self.assertEqual(["account", "account", "a.b"], [splitter.package_slug(name) for name in (".@x", "..@x", "a.b@x")])
+
+    def test_failed_split_keeps_the_previous_reader(self):
+        self.write_config()
+        self.run_tool(downloader)
+        self.run_tool(splitter)
+        final = self.root / "by_account/demo"
+        (final / "keep.txt").write_text("previous", encoding="utf-8")
+        rename = Path.rename
+
+        def fail_new(path, target):
+            if path.name == "new":
+                raise OSError("simulated rename failure")
+            return rename(path, target)
+
+        for broken in (
+            mock.patch.object(splitter.shutil, "copy2", side_effect=OSError("simulated copy failure")),
+            mock.patch.object(Path, "rename", fail_new),
+        ):
+            with broken, self.assertRaisesRegex(OSError, "simulated"):
+                self.run_tool(splitter)
+            self.assertEqual("previous", (final / "keep.txt").read_text(encoding="utf-8"))
+            self.assertEqual(["demo", "summary.json"], self.split_folders())
+
+    def test_previous_reader_is_never_deleted_when_it_cannot_be_put_back(self):
+        self.write_config()
+        self.run_tool(downloader)
+        self.run_tool(splitter)
+        rename = Path.rename
+
+        def only_backup_works(path, target):
+            if path.name != "demo":
+                raise OSError("simulated rename failure")
+            return rename(path, target)
+
+        with mock.patch.object(Path, "rename", only_backup_works), self.assertRaises(OSError):
+            self.run_tool(splitter)
+        kept = list((self.root / "by_account").glob(".building-*/previous/index.html"))
+        self.assertEqual(1, len(kept))
+        self.assertIn(str(kept[0].parent), self.printed)
+
+    def test_split_leaves_out_failures_of_other_diaries(self):
+        self.write_config()
+        self.run_tool(downloader)
+        source = self.root / "offline_reader/data"
+        story_file = next((source / "stories").glob("*.json"))
+        story = json.loads(story_file.read_text(encoding="utf-8"))
+        story["pages"][0]["htmlBody"] += '<img src="/img/own.png">'
+        story_file.write_text(json.dumps(story), encoding="utf-8")
+        manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+        manifest["assetFailures"] = {
+            "https://episode.cc/img/own.png": "own-reason",
+            "https://episode.cc/img/own.png.other": "other-reason",
+            "https://episode.cc/img/other-diary.png": "other-reason",
+        }
+        (source / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        self.run_tool(splitter)
+        for name in ("data/manifest.json", "data/app-data.js", "index.html"):
+            text = (self.root / "by_account/demo" / name).read_text(encoding="utf-8")
+            self.assertIn("own-reason", text)
+            self.assertNotIn("other-reason", text)
+            self.assertNotIn("other-diary", text)
+
     def test_unknown_story_reports_and_keeps_existing_output(self):
         self.write_config()
         self.run_tool(downloader)
@@ -126,7 +204,15 @@ class ReaderTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as failed:
             self.run_tool(downloader, login_code=9)
         self.assertIn("登入失敗", str(failed.exception))
-        self.assertNotIn(CONFIG["account"], str(failed.exception))
+        self.assertNotIn(CONFIG["account"], str(failed.exception) + self.printed)
+
+    def test_commands_never_print_the_account_or_password(self):
+        self.write_config()
+        for tool in (downloader, splitter):
+            printed = self.run_tool(tool)
+            self.assertTrue(printed)
+            self.assertNotIn(CONFIG["account"], printed)
+            self.assertNotIn(CONFIG["password"], printed)
 
     def test_server_errors_show_the_status_not_a_network_hint(self):
         def fail():

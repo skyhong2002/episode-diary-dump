@@ -890,6 +890,8 @@ READER_HTML = r"""<!doctype html>
     let currentUrl = location.pathname + location.search;
     const readableCache = new Map();
     const textCache = new Map();
+    const pairOf = new Map();
+    const compactLayout = matchMedia("(max-width: 780px), (max-height: 480px)");
     // 先記住閱讀器自己的元素，日記內容就算用了相同的 id 也不會被誤認。
     const elements = new Map([...document.querySelectorAll("[id]")].map(node => [node.id, node]));
     const $ = (id) => elements.get(id);
@@ -901,6 +903,8 @@ READER_HTML = r"""<!doctype html>
         state.manifest = await (await fetch("data/manifest.json")).json();
         state.stories = await Promise.all(state.manifest.stories.map(async s => await (await fetch(s.path)).json()));
       }
+      // 日記依原始順序兩本一組；先記下配對再濾掉空的日記，後面的日記才不會遞補成別人的對象。
+      state.stories.forEach((s, i) => pairOf.set(s, Math.floor(i / 2)));
       state.stories = state.stories.filter(s => s.pages && s.pages.length);
       if (!state.stories.length) {
         showNotice("這份閱讀器裡還沒有日記", ["目前沒有可以閱讀的內容。", "如果這份閱讀器是你自己建立的，請確認 account.json 的 story_urls 有填入日記網址，再重新執行 download_episode_diaries.py。"]);
@@ -949,6 +953,8 @@ READER_HTML = r"""<!doctype html>
       $("searchInput").addEventListener("compositionend", () => search({}));
       $("menuToggle").addEventListener("click", () => setMenu(!$("sidebar").classList.contains("open")));
       document.addEventListener("click", e => { if (!$("sidebar").contains(e.target)) setMenu(false); });
+      document.addEventListener("focusin", e => { if ($("sidebar").classList.contains("open") && !$("sidebar").contains(e.target)) setMenu(false); });
+      compactLayout.addEventListener("change", coverMain);
       document.addEventListener("keydown", onKey);
       $("partnerLink").addEventListener("click", () => openPage(Number($("partnerLink").dataset.storyIndex), Number($("partnerLink").dataset.pid), {focus:true}));
       $("pageList").addEventListener("keydown", moveInList);
@@ -977,11 +983,18 @@ READER_HTML = r"""<!doctype html>
     }
     function setMenu(open, keepScroll) {
       const toggle = $("menuToggle");
-      if (!open && toggle.offsetParent && $("menuPanel").contains(document.activeElement)) toggle.focus({preventScroll:true});
+      const focused = document.activeElement;
+      const closing = !open && $("sidebar").classList.contains("open");
+      if (closing && toggle.offsetParent && (focused === document.body || $("menuPanel").contains(focused))) toggle.focus({preventScroll:true});
       $("sidebar").classList.toggle("open", open);
+      coverMain();
       $("menuToggle").setAttribute("aria-expanded", String(open));
       $("menuToggle").textContent = open ? "關閉" : "目錄與搜尋";
       if (open && !keepScroll && !state.query) revealActive();
+    }
+    function coverMain() {
+      // 精簡版面的目錄會蓋住正文；這段期間正文不接受焦點與點擊。
+      $("main").inert = compactLayout.matches && $("sidebar").classList.contains("open");
     }
     function clearSearch() {
       $("searchInput").value = "";
@@ -1040,15 +1053,15 @@ READER_HTML = r"""<!doctype html>
     function renderHomeCovers() {
       const groups = [];
       const last = lastRead();
-      for (let index = 0; index < state.stories.length; index += 2) {
-        const pair = state.stories.slice(index, index + 2);
+      for (let index = 0, pair; index < state.stories.length; index += pair.length) {
+        pair = state.stories.filter(s => pairOf.get(s) === pairOf.get(state.stories[index]));
         const allPages = pair.flatMap(s => readablePages(s));
         const comments = pair.flatMap(s => s.pages.flatMap(p => p.comments || []));
         const replies = comments.reduce((sum, c) => sum + Math.max(0, (c.items || []).length - 1), 0);
         groups.push({pair, firstIndex:index, pages:allPages.length, comments:comments.length, replies, dateRange:dateRange(allPages)});
       }
       $("homeStats").innerHTML = groups.map(group => {
-        const avatars = group.pair.filter(s => s.avatar).map(s => `<img class="cover-avatar" src="${escapeHtml(s.avatar)}" alt="">`).join("");
+        const avatars = group.pair.filter(s => s.avatar && !isRemote(s.avatar)).map(s => `<img class="cover-avatar" src="${escapeHtml(s.avatar)}" alt="">`).join("");
         const books = group.pair.map((s, offset) => {
           const index = group.firstIndex + offset;
           const title = escapeHtml(s.title || s.storyKey);
@@ -1079,7 +1092,7 @@ READER_HTML = r"""<!doctype html>
       const intros = state.manifest.eventIntros || [];
       $("eventIntros").innerHTML = intros.map(intro => `<article class="event-card">
         <div class="event-author">
-          ${intro.avatar ? `<img class="event-avatar" src="${escapeHtml(intro.avatar)}" alt="">` : ""}
+          ${intro.avatar && !isRemote(intro.avatar) ? `<img class="event-avatar" src="${escapeHtml(intro.avatar)}" alt="">` : ""}
           <div><div class="event-name">${escapeHtml(intro.author || "")}</div><div class="event-account">/ ${escapeHtml(intro.account || "")}</div></div>
         </div>
         <div class="event-note">${escapeHtml(intro.text || "")}</div>
@@ -1236,12 +1249,12 @@ READER_HTML = r"""<!doctype html>
       $(footId).innerHTML = target ? `<small>${label}</small><span>${escapeHtml(target.title || "(無標題)")}</span>` : "";
     }
     function renderPartner(s, p) {
-      // 日記兩本一組；連到對方日期最接近的一頁。
-      const index = state.storyIndex ^ 1;
+      // 雙方都有可讀的內容時，連到對方日期最接近的一頁。
+      const index = state.stories.findIndex(other => other !== s && pairOf.get(other) === pairOf.get(s));
       const partner = state.stories[index];
       const link = $("partnerLink");
-      link.hidden = !partner;
-      if (!partner) return;
+      link.hidden = !partner || ![s, partner].every(item => item.pages.some(hasPageContent));
+      if (link.hidden) return;
       const pages = readablePages(partner);
       const distance = item => Math.abs(Date.parse(item.date) - Date.parse(p.date));
       const target = pages.reduce((best, item) => distance(item) < distance(best) || Number.isNaN(distance(best)) ? item : best);
@@ -1257,8 +1270,42 @@ READER_HTML = r"""<!doctype html>
         const scheme = attr.value.replace(/[\u0000-\u0020]/g, "").toLowerCase();
         if (/^on|^srcdoc$/i.test(attr.name) || /^(javascript|vbscript|data:text\/html)/.test(scheme)) node.removeAttribute(attr.name);
       }));
+      blockRemoteImages(doc);
       doc.querySelectorAll("img:not([alt]),img[alt='']").forEach(img => { img.alt = UNNAMED_IMAGE; });
       return [...doc.body.childNodes];
+    }
+    function isRemote(value) {
+      try {
+        const url = new URL(value, location.href);
+        return /^https?:$/.test(url.protocol) && url.origin !== location.origin;
+      } catch (err) { return false; }
+    }
+    function blockRemoteImages(doc) {
+      // 離線閱讀時不自動向外部網站要圖片，以免洩漏閱讀紀錄；讀者仍可自己點開原圖。
+      const localCss = css => css.replace(/(["'(\s])(?:https?:)?\/\/[^\s"')]+/gi, "$1about:invalid");
+      doc.querySelectorAll("style").forEach(node => { node.textContent = localCss(node.textContent); });
+      doc.querySelectorAll("[style]").forEach(node => node.setAttribute("style", localCss(node.getAttribute("style"))));
+      doc.querySelectorAll("[srcset]").forEach(node => { if (/(^|[\s,])(https?:)?\/\//i.test(node.getAttribute("srcset"))) node.removeAttribute("srcset"); });
+      doc.querySelectorAll("[poster],[background],image,feImage,input[src]").forEach(node => ["poster", "background", "href", "xlink:href", "src"].forEach(name => {
+        if (!(name === "src" && node.matches("video,audio,iframe,embed")) && node.hasAttribute(name) && isRemote(node.getAttribute(name))) node.removeAttribute(name);
+      }));
+      doc.querySelectorAll("img[src]").forEach(img => {
+        if (isRemote(img.getAttribute("src"))) img.replaceWith(missingImage(img.alt, new URL(img.getAttribute("src"), location.href).href));
+      });
+    }
+    function missingImage(alt, remoteUrl) {
+      const note = document.createElement("div");
+      note.className = "image-missing";
+      note.textContent = alt && alt !== UNNAMED_IMAGE ? `圖片沒有保存到：${alt}` : "這張圖片沒有保存到";
+      if (remoteUrl) {
+        const link = document.createElement("a");
+        link.href = remoteUrl;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "連網開啟原圖";
+        note.append(document.createElement("br"), link);
+      }
+      return note;
     }
     function refreshHighlights() {
       document.querySelectorAll("mark[data-hit]").forEach(mark => {
@@ -1266,22 +1313,32 @@ READER_HTML = r"""<!doctype html>
         mark.replaceWith(...mark.childNodes);
         parent.normalize();
       });
-      if (state.terms.length) [$("pageBody"), $("comments")].forEach(highlight);
+      if (state.terms.length) [$("pageBody"), ...$("comments").querySelectorAll(".reply span, .reply > div:last-child")].forEach(highlight);
     }
     function highlight(root) {
+      // 搜尋看的是整頁文字，詞可能跨過粗體、連結等格式；先接成一段找範圍，再分別標在原本的文字節點上。
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       const nodes = [];
       while (walker.nextNode()) if (!walker.currentNode.parentElement.closest("style,button,svg")) nodes.push(walker.currentNode);
+      const hits = [...nodes.map(node => node.data).join("").matchAll(termPattern())].map(match => [match.index, match.index + match[0].length]);
+      let offset = 0;
       nodes.forEach(node => {
-        const parts = node.data.split(termPattern());
-        if (parts.length < 2) return;
-        node.replaceWith(...parts.map((part, i) => {
-          if (!(i % 2)) return part;
+        const text = node.data;
+        const start = offset;
+        offset += text.length;
+        const parts = [];
+        let done = 0;
+        hits.forEach(([from, to]) => {
+          const a = Math.max(from - start, 0);
+          const b = Math.min(to - start, text.length);
+          if (a >= b) return;
           const mark = document.createElement("mark");
           mark.dataset.hit = "";
-          mark.textContent = part;
-          return mark;
-        }));
+          mark.textContent = text.slice(a, b);
+          parts.push(text.slice(done, a), mark);
+          done = b;
+        });
+        if (parts.length) node.replaceWith(...parts, text.slice(done));
       });
     }
     function commentRx(comment) {
@@ -1368,10 +1425,7 @@ READER_HTML = r"""<!doctype html>
       const img = e.target;
       if (!img || img.tagName !== "IMG") return;
       if (!$("pageBody") || !$("pageBody").contains(img)) { img.remove(); return; }
-      const note = document.createElement("div");
-      note.className = "image-missing";
-      note.textContent = img.alt && img.alt !== UNNAMED_IMAGE ? `圖片沒有保存到：${img.alt}` : "這張圖片沒有保存到";
-      img.replaceWith(note);
+      img.replaceWith(missingImage(img.alt));
     }, true);
     load().catch(err => showNotice("讀不到日記資料", [
       "index.html 必須和 data、assets 資料夾放在一起。如果是從壓縮檔開啟，請先完整解壓縮，再開啟裡面的 index.html。",
@@ -1398,7 +1452,7 @@ def main() -> None:
 
     account = load_account_config(root / args.config)
     session = make_session()
-    print(f"Logging in {account.account}", flush=True)
+    print("正在登入 Episode", flush=True)
     login(session, account)
 
     unique_urls = []

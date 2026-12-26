@@ -5,11 +5,13 @@ import base64
 import mimetypes
 import re
 import shutil
+import sys
+import tempfile
 from copy import deepcopy
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin
 
-from download_episode_diaries import ReaderError, clean_comment_date, load_account_config, parse_story_url, run_cli, sanitize_offline_markup, write_reader
+from download_episode_diaries import BASE_URL, ReaderError, clean_comment_date, collect_urls, load_account_config, parse_story_url, run_cli, sanitize_offline_markup, write_reader
 
 
 ROOT = Path.cwd()
@@ -69,7 +71,9 @@ def canonical_url(url: str) -> str:
 
 def package_slug(account: str) -> str:
     local = account.split("@", 1)[0]
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", local).strip("-") or "account"
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", local).strip("-")
+    # "." and ".." would point at the output folder itself or its parent.
+    return slug if slug.strip(".") else "account"
 
 
 def iter_asset_paths(stories):
@@ -148,6 +152,29 @@ def normalize_source_data() -> None:
     inline_app_data(SOURCE)
 
 
+def failures_for(stories: list, failures: dict) -> dict:
+    """Keep only failed downloads that the given stories refer to."""
+    wanted = set()
+    for story in stories:
+        for page in story["pages"]:
+            background = (page.get("style") or {}).get("bg", "")
+            extra = [background, f"/Content/storyimage/{background}"] if background else []
+            wanted.update(urljoin(BASE_URL, url) for url in collect_urls(page.get("htmlBody", ""), extra))
+    return {url: reason for url, reason in failures.items() if url in wanted}
+
+
+def replace_reader(new_dir: Path, final_dir: Path, backup_dir: Path) -> None:
+    """Swap in a finished reader, putting the old one back if that fails."""
+    try:
+        if final_dir.exists():
+            final_dir.rename(backup_dir)
+        new_dir.rename(final_dir)
+    except BaseException:
+        if backup_dir.exists() and not final_dir.exists():
+            backup_dir.rename(final_dir)
+        raise
+
+
 def build_package(account, all_manifest: dict, story_by_url: dict, inline_images: bool = False) -> dict:
     wanted_urls = [canonical_url(url) for url in account.story_urls]
     missing_urls = [url for url in wanted_urls if url not in story_by_url]
@@ -157,12 +184,25 @@ def build_package(account, all_manifest: dict, story_by_url: dict, inline_images
             "因為下載會覆寫合併閱讀器：" + "、".join(missing_urls)
         )
 
-    slug = package_slug(account.account)
-    final_dir = DEST / slug
-    # Build beside the existing reader and swap at the end, so a failure keeps the old one.
-    out_dir = DEST / f"{slug}.partial"
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
+    final_dir = DEST / package_slug(account.account)
+    # Build in a new folder of our own beside the readers and swap at the end, so a
+    # failure keeps the old reader and no other account's folder is ever touched.
+    work_dir = Path(tempfile.mkdtemp(prefix=".building-", dir=DEST))
+    backup_dir = work_dir / "previous"
+    try:
+        summary = write_package(work_dir / "new", wanted_urls, all_manifest, story_by_url, inline_images)
+        replace_reader(work_dir / "new", final_dir, backup_dir)
+    finally:
+        if backup_dir.exists() and not final_dir.exists():
+            print(f"無法放回舊的閱讀器，內容仍完整保留在：{backup_dir}", file=sys.stderr)
+        else:
+            shutil.rmtree(work_dir, ignore_errors=True)
+            if work_dir.exists():
+                print(f"暫存資料夾沒有清乾淨，可以手動刪除：{work_dir}", file=sys.stderr)
+    return {"account": account.account, "folder": str(final_dir), **summary}
+
+
+def write_package(out_dir: Path, wanted_urls: list, all_manifest: dict, story_by_url: dict, inline_images: bool) -> dict:
     (out_dir / "data" / "stories").mkdir(parents=True)
     (out_dir / "assets").mkdir()
 
@@ -185,14 +225,13 @@ def build_package(account, all_manifest: dict, story_by_url: dict, inline_images
             "path": story_path,
         })
 
-    asset_failures = all_manifest.get("assetFailures", {})
     manifest = {
         "title": "艾比索交換日記離線閱讀器",
         "sourceEvent": all_manifest.get("sourceEvent", ""),
         "downloadedAt": all_manifest.get("downloadedAt", ""),
         "stories": selected_infos,
         "eventIntros": all_manifest.get("eventIntros", []),
-        "assetFailures": asset_failures,
+        "assetFailures": failures_for(selected_stories, all_manifest.get("assetFailures", {})),
     }
     (out_dir / "data" / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2),
@@ -215,13 +254,8 @@ def build_package(account, all_manifest: dict, story_by_url: dict, inline_images
             missing_assets.append(rel.as_posix())
     if inline_images:
         inline_image_assets(out_dir)
-    if final_dir.exists():
-        shutil.rmtree(final_dir)
-    out_dir.rename(final_dir)
 
     return {
-        "account": account.account,
-        "folder": str(final_dir),
         "stories": [story["title"] for story in selected_stories],
         "pages": sum(len(story["pages"]) for story in selected_stories),
         "comments": sum(len(page.get("comments", [])) for story in selected_stories for page in story["pages"]),
@@ -260,7 +294,7 @@ def main() -> None:
     DEST.mkdir(exist_ok=True)
     summary = build_package(account, all_manifest, story_by_url, args.inline_images)
     (DEST / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps(summary, ensure_ascii=False))
+    print(json.dumps({key: value for key, value in summary.items() if key != "account"}, ensure_ascii=False))
 
 
 if __name__ == "__main__":
