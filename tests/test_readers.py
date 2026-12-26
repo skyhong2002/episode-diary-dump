@@ -121,7 +121,13 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual([".building-demo", "demo", "demo.partial", "summary.json"], self.split_folders())
         for name in (".building-demo", "demo", "demo.partial"):
             self.assertTrue((self.root / "by_account" / name / "index.html").exists())
-        self.assertEqual(["account", "account", "a.b"], [splitter.package_slug(name) for name in (".@x", "..@x", "a.b@x")])
+
+    def test_folder_names_stay_apart_and_inside_the_output_folder(self):
+        self.assertEqual(["a.b", "mika-1", "demo"], [splitter.package_slug(name) for name in ("a.b@x", "mika-1@x", "demo")])
+        cleaned = [splitter.package_slug(name) for name in ("王@x", "李@x", "mika+1@x", "mika 1@x", ".@x", "..@x", "@x")]
+        self.assertEqual(len(cleaned), len(set(cleaned)))
+        for slug in cleaned:
+            self.assertRegex(slug, r"^(account|mika-1)-[0-9a-f]{8}$")
 
     def test_failed_split_keeps_the_previous_reader(self):
         self.write_config()
@@ -136,11 +142,11 @@ class ReaderTest(unittest.TestCase):
                 raise OSError("simulated rename failure")
             return rename(path, target)
 
-        for broken in (
-            mock.patch.object(splitter.shutil, "copy2", side_effect=OSError("simulated copy failure")),
-            mock.patch.object(Path, "rename", fail_new),
+        for broken, error in (
+            (mock.patch.object(splitter.shutil, "copy2", side_effect=OSError("simulated copy failure")), OSError),
+            (mock.patch.object(Path, "rename", fail_new), SystemExit),
         ):
-            with broken, self.assertRaisesRegex(OSError, "simulated"):
+            with broken, self.assertRaises(error):
                 self.run_tool(splitter)
             self.assertEqual("previous", (final / "keep.txt").read_text(encoding="utf-8"))
             self.assertEqual(["demo", "summary.json"], self.split_folders())
@@ -156,11 +162,13 @@ class ReaderTest(unittest.TestCase):
                 raise OSError("simulated rename failure")
             return rename(path, target)
 
-        with mock.patch.object(Path, "rename", only_backup_works), self.assertRaises(OSError):
+        with mock.patch.object(Path, "rename", only_backup_works), self.assertRaises(SystemExit):
             self.run_tool(splitter)
         kept = list((self.root / "by_account").glob(".building-*/previous/index.html"))
         self.assertEqual(1, len(kept))
         self.assertIn(str(kept[0].parent), self.printed)
+        self.assertIn(str(kept[0].parent), self.run_tool(splitter))
+        self.assertTrue(kept[0].exists())
 
     def test_split_leaves_out_failures_of_other_diaries(self):
         self.write_config()
@@ -213,6 +221,12 @@ class ReaderTest(unittest.TestCase):
             self.assertTrue(printed)
             self.assertNotIn(CONFIG["account"], printed)
             self.assertNotIn(CONFIG["password"], printed)
+        self.write_config(account="plainlogin")
+        self.assertNotIn("plainlogin", self.run_tool(splitter))
+        with mock.patch.object(Path, "rename", side_effect=PermissionError(13, "denied", "by_account/plainlogin")):
+            with self.assertRaises(SystemExit) as failed:
+                self.run_tool(splitter)
+        self.assertNotIn("plainlogin", str(failed.exception) + self.printed)
 
     def test_server_errors_show_the_status_not_a_network_hint(self):
         def fail():

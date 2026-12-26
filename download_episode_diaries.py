@@ -1277,20 +1277,38 @@ READER_HTML = r"""<!doctype html>
     function isRemote(value) {
       try {
         const url = new URL(value, location.href);
-        return /^https?:$/.test(url.protocol) && url.origin !== location.origin;
+        // file://主機/… 在 Windows 會連到網路上的另一台電腦。
+        return url.protocol === "file:" ? url.host !== location.host : /^https?:$/.test(url.protocol) && url.origin !== location.origin;
       } catch (err) { return false; }
+    }
+    function localCss(css) {
+      // 逐一看註解、url(…) 與字串，只換掉指向外部的；data: 與本機素材保持原樣。
+      return css.replace(/\/\*[\s\S]*?\*\/|url\(\s*(?:"[^"]*"?|'[^']*'?|[^)]*)\s*\)?|"[^"]*"?|'[^']*'?/gi, token => {
+        if (token.startsWith("/*")) return token;
+        const value = token.replace(/^url\(\s*/i, "").replace(/\s*\)$/, "").replace(/^["']|["']$/g, "");
+        return isRemote(value) ? (/^url/i.test(token) ? 'url("about:invalid")' : '"about:invalid"') : token;
+      });
     }
     function blockRemoteImages(doc) {
       // 離線閱讀時不自動向外部網站要圖片，以免洩漏閱讀紀錄；讀者仍可自己點開原圖。
-      const localCss = css => css.replace(/(["'(\s])(?:https?:)?\/\/[^\s"')]+/gi, "$1about:invalid");
       doc.querySelectorAll("style").forEach(node => { node.textContent = localCss(node.textContent); });
-      doc.querySelectorAll("[style]").forEach(node => node.setAttribute("style", localCss(node.getAttribute("style"))));
-      doc.querySelectorAll("[srcset]").forEach(node => { if (/(^|[\s,])(https?:)?\/\//i.test(node.getAttribute("srcset"))) node.removeAttribute("srcset"); });
-      doc.querySelectorAll("[poster],[background],image,feImage,input[src]").forEach(node => ["poster", "background", "href", "xlink:href", "src"].forEach(name => {
-        if (!(name === "src" && node.matches("video,audio,iframe,embed")) && node.hasAttribute(name) && isRemote(node.getAttribute(name))) node.removeAttribute(name);
+      doc.querySelectorAll("*").forEach(node => [...node.attributes].forEach(attr => {
+        if (attr.name === "style" || (node.namespaceURI.endsWith("svg") && /url\(/i.test(attr.value))) attr.value = localCss(attr.value);
+        if (attr.name === "srcset") {
+          const remote = attr.value.split(/\s+|,(?=\s*(?:https?:|\/\/))/i).find(isRemote);
+          if (!remote) return;
+          node.removeAttribute("srcset");
+          if (node.matches("img:not([src])")) node.setAttribute("src", remote);
+        }
+        const loadsImage = /^(poster|background)$/.test(attr.name) || (/href$/.test(attr.name) && /^(image|feImage)$/i.test(node.localName)) || (attr.name === "src" && node.localName === "input");
+        if (loadsImage && isRemote(attr.value)) node.removeAttribute(attr.name);
       }));
-      doc.querySelectorAll("img[src]").forEach(img => {
-        if (isRemote(img.getAttribute("src"))) img.replaceWith(missingImage(img.alt, new URL(img.getAttribute("src"), location.href).href));
+      doc.querySelectorAll("img[src],embed[src],object[data]").forEach(node => {
+        const source = node.getAttribute("src") || node.getAttribute("data") || "";
+        if (!isRemote(source)) return;
+        const url = new URL(source, location.href);
+        if (node.localName !== "img" && !/^image\//i.test(node.type) && !/\.(png|jpe?g|gif|webp|avif|svg|bmp)$/i.test(url.pathname)) return;
+        node.replaceWith(missingImage(node.alt, url.protocol === "file:" ? `https:${source.trim()}` : url.href));
       });
     }
     function missingImage(alt, remoteUrl) {
@@ -1319,7 +1337,7 @@ READER_HTML = r"""<!doctype html>
       // 搜尋看的是整頁文字，詞可能跨過粗體、連結等格式；先接成一段找範圍，再分別標在原本的文字節點上。
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       const nodes = [];
-      while (walker.nextNode()) if (!walker.currentNode.parentElement.closest("style,button,svg")) nodes.push(walker.currentNode);
+      while (walker.nextNode()) if (!walker.currentNode.parentElement.closest("style,button,svg,.image-missing")) nodes.push(walker.currentNode);
       const hits = [...nodes.map(node => node.data).join("").matchAll(termPattern())].map(match => [match.index, match.index + match[0].length]);
       let offset = 0;
       nodes.forEach(node => {

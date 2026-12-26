@@ -2,6 +2,7 @@
 import argparse
 import json
 import base64
+import hashlib
 import mimetypes
 import re
 import shutil
@@ -73,7 +74,10 @@ def package_slug(account: str) -> str:
     local = account.split("@", 1)[0]
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", local).strip("-")
     # "." and ".." would point at the output folder itself or its parent.
-    return slug if slug.strip(".") else "account"
+    if slug == local and slug.strip("."):
+        return slug
+    # Different accounts can look the same once cleaned up, so keep their folders apart.
+    return f"{slug.strip('.') or 'account'}-{hashlib.sha1(local.encode('utf-8')).hexdigest()[:8]}"
 
 
 def iter_asset_paths(stories):
@@ -191,7 +195,11 @@ def build_package(account, all_manifest: dict, story_by_url: dict, inline_images
     backup_dir = work_dir / "previous"
     try:
         summary = write_package(work_dir / "new", wanted_urls, all_manifest, story_by_url, inline_images)
-        replace_reader(work_dir / "new", final_dir, backup_dir)
+        try:
+            replace_reader(work_dir / "new", final_dir, backup_dir)
+        except OSError as exc:
+            # The original message contains the account-based folder name.
+            raise ReaderError(f"無法換上新的閱讀器，請確認輸出資料夾可以寫入。（{exc.strerror or type(exc).__name__}）")
     finally:
         if backup_dir.exists() and not final_dir.exists():
             print(f"無法放回舊的閱讀器，內容仍完整保留在：{backup_dir}", file=sys.stderr)
@@ -292,9 +300,12 @@ def main() -> None:
         story_by_url[canonical_url(story["url"])] = story
 
     DEST.mkdir(exist_ok=True)
+    for left in DEST.glob(".building-*/previous"):
+        print(f"上次更新中斷，舊的閱讀器仍保留在：{left}", file=sys.stderr)
     summary = build_package(account, all_manifest, story_by_url, args.inline_images)
     (DEST / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps({key: value for key, value in summary.items() if key != "account"}, ensure_ascii=False))
+    # Terminal output may be shared, and the folder name comes from the account.
+    print(json.dumps({**{key: value for key, value in summary.items() if key != "account"}, "folder": str(DEST)}, ensure_ascii=False))
 
 
 if __name__ == "__main__":
